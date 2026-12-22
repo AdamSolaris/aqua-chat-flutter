@@ -1,0 +1,19 @@
+# Чтобы подключить официальный набор правил, добавьте dev-зависимость
+# flutter_lints в pubspec.yaml и раскомментируйте строку ниже. В пакете она
+# намеренно не добавлена: лишняя зависимость в 0.1 не нужна.
+# include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    todo: ignore
+
+linter:
+  rules:
+    - always_declare_return_types
+    - avoid_print
+    - cancel_subscriptions
+    - close_sinks
+    - prefer_const_constructors
+    - prefer_final_fields
+    - unawaited_futures
+    - use_key_in_widget_constructors
