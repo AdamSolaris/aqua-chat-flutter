@@ -186,43 +186,74 @@ class Transport {
         'Content-Type: $contentType\r\n\r\n');
     final tail = utf8.encode('\r\n--$boundary--\r\n');
     final total = head.length + bytes.length + tail.length;
+
+    // Таймаут по простою: срок отсчитывается от последнего движения тела
+    // запроса, а не от начала загрузки, и большой файл по медленной сети не
+    // обрывается. По таймауту старый запрос останавливается (тело перестаёт
+    // отдаваться), чтобы повтор не создал вторую загрузку.
+    var stopped = false;
+    Timer? idle;
+    final idleFired = Completer<void>();
+    void touch() {
+      if (stopped) return;
+      idle?.cancel();
+      idle = Timer(uploadTimeout, () {
+        stopped = true;
+        if (!idleFired.isCompleted) idleFired.complete();
+      });
+    }
+
     final req = _UploadRequest('POST', uri(path), () async* {
       yield head;
+      touch();
       const chunk = 16 * 1024;
       var sent = 0;
       for (var i = 0; i < bytes.length; i += chunk) {
         if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+        if (stopped) throw StateError('upload stopped');
         final end = i + chunk > bytes.length ? bytes.length : i + chunk;
         yield Uint8List.sublistView(bytes, i, end);
+        touch();
         sent = end;
         onProgress?.call(sent, bytes.length);
         // Дать циклу событий обработать отмену между блоками.
         await Future<void>.delayed(Duration.zero);
       }
+      if (stopped) throw StateError('upload stopped');
       yield tail;
+      touch();
     }, total);
     req.headers.addAll(headers(token: token));
     req.headers['Content-Type'] = 'multipart/form-data; boundary=$boundary';
 
     final http.StreamedResponse res;
+    touch();
+    final sending = client.send(req);
     try {
-      final send = client.send(req).timeout(uploadTimeout);
-      res = cancel == null
-          ? await send
-          : await Future.any<
-              http.StreamedResponse>(<Future<http.StreamedResponse>>[
-              send,
-              cancel.whenCancelled.then<http.StreamedResponse>(
-                  (_) => throw const UploadCancelled()),
-            ]);
-    } on UploadCancelled {
-      rethrow;
-    } on AquaChatApiException {
-      rethrow;
+      res = await Future.any<
+          http.StreamedResponse>(<Future<http.StreamedResponse>>[
+        sending,
+        idleFired.future.then<http.StreamedResponse>(
+            (_) => throw TimeoutException('upload idle')),
+        if (cancel != null)
+          cancel.whenCancelled.then<http.StreamedResponse>(
+              (_) => throw const UploadCancelled()),
+      ]);
     } catch (e) {
-      if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+      stopped = true;
+      // Ответ, который придёт позже, читать не нужно: освобождаем соединение.
+      unawaited(sending.then<void>((r) => r.stream.listen((_) {}).cancel(),
+          onError: (Object _) {}));
+      if (e is UploadCancelled || (cancel?.isCancelled ?? false)) {
+        throw const UploadCancelled();
+      }
+      if (e is AquaChatApiException) rethrow;
       log.d('network error on upload: ${e.runtimeType}');
       throw const AquaChatApiException('NETWORK', 0);
+    } finally {
+      // Ответ получен или запрос оборван: тело больше не отдаём.
+      stopped = true;
+      idle?.cancel();
     }
     final List<int> body;
     try {

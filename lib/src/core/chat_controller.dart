@@ -13,7 +13,9 @@ import 'feed_store.dart';
 import 'photos.dart';
 import 'token_manager.dart';
 
-enum ChatPhase { loading, ready, unavailable, updateRequired }
+/// Состояние экрана. `closed` — после `logout()`: чат не открыт и сеть не
+/// трогает, пока приложение снова не вызовет `open()` или `startUp()`.
+enum ChatPhase { loading, ready, unavailable, updateRequired, closed }
 
 class _Outgoing {
   _Outgoing(this.cmid, this.text, this.kind, this.replyTo,
@@ -22,11 +24,11 @@ class _Outgoing {
   final String text;
 
   /// `text` | `quick_reply` | `card` | `photo`
-  final String kind;
+  String kind;
   final Map<String, String>? replyTo;
 
   /// Загруженные фото: их `id` уходят в `attachment_ids` при каждом повторе.
-  final List<ChatAttachment> attachments;
+  List<ChatAttachment> attachments;
   bool reported = false;
 }
 
@@ -44,8 +46,12 @@ class PendingPhoto {
   final Uint8List preview;
   PendingState state = PendingState.uploading;
 
-  /// Доля загруженного, 0..1.
-  double progress = 0;
+  /// Доля загруженного, 0..1. Живёт отдельно от контроллера: прогресс
+  /// перерисовывает только свою миниатюру, а не весь экран.
+  final ValueNotifier<double> progressNotifier = ValueNotifier<double>(0);
+
+  double get progress => progressNotifier.value;
+  set progress(double v) => progressNotifier.value = v;
   AttachIssue? issue;
   ChatAttachment? attachment;
   UploadCancelToken cancel = UploadCancelToken();
@@ -110,6 +116,11 @@ class ChatController extends ChangeNotifier {
   /// Счётчик «ошибок открытия подряд» для нарастающей паузы.
   int _openFailures = 0;
   int _openGen = 0;
+
+  /// Номер сессии: растёт при `restart()` (выход, смена клиента). Ответы,
+  /// начатые в прошлой сессии, отбрасываются.
+  int _session = 0;
+  bool _opened = false;
   bool _disposed = false;
   RealtimeChannel? _channel;
   Timer? _retryTimer;
@@ -117,8 +128,13 @@ class ChatController extends ChangeNotifier {
   Timer? _tokenTimer;
   Timer? _readTimer;
   Timer? _pumpTimer;
+  Timer? _sessionTimer;
   DateTime? _lastReadAt;
   String? _lastReadSent;
+
+  /// Идентификаторы, которые сервер отклонил в `POST /read` (422): повторять
+  /// их бесполезно.
+  final Set<String> _rejectedReads = <String>{};
   bool _pumping = false;
   int _pumpFails = 0;
   int _localCounter = 0;
@@ -135,6 +151,17 @@ class ChatController extends ChangeNotifier {
 
   bool get disposed => _disposed;
   RealtimeChannel? get channel => _channel;
+
+  /// Есть ли заведённые, но не остановленные таймеры (тесты, утечки).
+  @visibleForTesting
+  bool get debugHasActiveTimers => <Timer?>[
+        _retryTimer,
+        _typingTimer,
+        _tokenTimer,
+        _readTimer,
+        _pumpTimer,
+        _sessionTimer,
+      ].any((t) => t?.isActive ?? false);
 
   bool _alive(int gen) => !_disposed && gen == _openGen;
 
@@ -161,14 +188,18 @@ class ChatController extends ChangeNotifier {
           _fail(gen, const AquaChatApiException('TOKEN_UNAVAILABLE', 0));
           return;
         }
-        final merge = (!dropMerge && tr.token != null) ? guest.value : null;
+        final gid = guest.value;
+        final merge =
+            (!dropMerge && tr.token != null && gid != guest.mergeDeclinedFor)
+                ? gid
+                : null;
         final r = await api.open(
           orderId: orderId,
           mergeGuestId: merge,
           locale: localeCode,
         );
         if (!_alive(gen)) return;
-        await _apply(r, silent);
+        await _apply(r, silent, sentMerge: merge);
         return;
       } on AquaChatApiException catch (e) {
         if (!_alive(gen)) return;
@@ -188,23 +219,30 @@ class ChatController extends ChangeNotifier {
     _fail(gen, const AquaChatApiException('GUEST_INVALID', 403));
   }
 
-  Future<void> _apply(OpenResponse r, bool silent) async {
+  Future<void> _apply(OpenResponse r, bool silent, {String? sentMerge}) async {
     if (r.merged) {
       await guest.clear();
+    } else if (sentMerge != null) {
+      // Сервер не присоединил гостевую ленту: тот же id больше не шлём.
+      guest.mergeDeclinedFor = sentMerge;
     } else if (r.isGuest && r.guestId != null && r.guestId != guest.value) {
       await guest.set(r.guestId!);
     }
     tokens.refreshHintSeconds = r.tokenRefreshHintS;
+    // Гость стал клиентом (или наоборот): загруженные фото принадлежали
+    // прежнему клиенту, их идентификаторы больше не годятся.
+    if (_opened && isGuestMode != r.isGuest) _dropPhotosForNewIdentity();
+    _opened = true;
     final locals = store.items.where((e) => e.isLocal).toList();
     store.clear();
-    store.addAll(r.items);
-    store.addAll(locals);
+    store.addPage(r.items, older: false);
+    _mergeLocals(locals);
     nextCursor = r.nextCursor;
     handoff = r.handoff;
     limits = r.limits;
     startReplies = r.startQuickReplies;
     isGuestMode = r.isGuest;
-    typing = false;
+    _setTyping(false);
     _openFailures = 0;
     phase = ChatPhase.ready;
     setUnread(r.unreadCount);
@@ -218,6 +256,52 @@ class ChatController extends ChangeNotifier {
     _scheduleTokenRefresh();
     _notify();
     if (_queue.isNotEmpty) unawaited(_pump());
+  }
+
+  /// Возвращает локальные реплики в ленту. Если сервер уже принял реплику
+  /// (повторное открытие, пока отправка шла), в ленте остаётся серверная
+  /// копия, а локальная забывается и повторно не отправляется.
+  void _mergeLocals(List<FeedItem> locals) {
+    final taken = <String>{};
+    for (final l in locals) {
+      final copy = _serverCopyOf(l, taken);
+      if (copy != null) {
+        taken.add(copy.id);
+        final cmid = l.clientMessageId;
+        if (cmid != null) {
+          final o = _outgoing.remove(cmid);
+          if (o != null) _queue.remove(o);
+        }
+      } else {
+        store.addAll(<FeedItem>[l]);
+      }
+    }
+  }
+
+  /// Серверная реплика клиента, совпадающая с локальной: тот же
+  /// `client_message_id`, либо тот же текст и число фото в пределах двух минут.
+  FeedItem? _serverCopyOf(FeedItem local, Set<String> taken) {
+    final lm = local.message;
+    if (lm == null) return null;
+    final text = lm.text.trim();
+    for (final e in store.items) {
+      if (e.isLocal || !e.isClient || taken.contains(e.id)) continue;
+      if (local.clientMessageId != null &&
+          e.clientMessageId == local.clientMessageId) {
+        return e;
+      }
+      if (e.clientMessageId != null) continue;
+      final em = e.message;
+      if (em == null || em.text.trim() != text) continue;
+      if (e.attachments.length != local.attachments.length) continue;
+      final a = lm.createdAt;
+      final b = em.createdAt;
+      if (a != null && b != null) {
+        if (a.difference(b).abs() > const Duration(minutes: 2)) continue;
+      }
+      return e;
+    }
+    return null;
   }
 
   void _fail(int gen, AquaChatApiException e) {
@@ -257,30 +341,98 @@ class ChatController extends ChangeNotifier {
   }
 
   /// Повторный `startUp` или `logout()`: открыть заново без перезапуска экрана.
+  ///
+  /// Без [wipe] (новый клиент, повторный `startUp`) лента открывается заново.
+  /// С [wipe] (`logout()`) всё стирается, сеть не трогается: чат остаётся
+  /// закрытым до следующего `open()` или `startUp()`.
   Future<void> restart({bool wipe = false}) async {
+    _session++;
+    _openGen++;
+    loadingOlder = false;
+    _tokenTimer?.cancel();
+    _sessionTimer?.cancel();
+    _readTimer?.cancel();
+    _readTimer = null;
+    _setTyping(false);
+    _dropPhotosForNewIdentity();
     if (wipe) {
+      _retryTimer?.cancel();
+      _pumpTimer?.cancel();
+      _channel?.stop();
       store.clear();
       _queue.clear();
       _outgoing.clear();
-      _dropPending();
       attachmentCache.clear();
       handoff = null;
       startReplies = const <QuickReply>[];
       nextCursor = null;
       _lastReadSent = null;
+      _rejectedReads.clear();
+      attachIssue = null;
+      _opened = false;
+      phase = ChatPhase.closed;
+      _notify();
+      return;
     }
     phase = ChatPhase.loading;
     _notify();
     await open(silent: true);
   }
 
+  /// Открыть чат, если он закрыт `logout()`; в остальных состояниях ничего.
+  Future<void> ensureOpen() {
+    if (phase == ChatPhase.closed && !_disposed) return open();
+    return Future<void>.value();
+  }
+
+  /// Смена клиента: выбранные и поставленные в очередь фото принадлежали
+  /// прежнему клиенту. Текст реплик остаётся, фото убираются; пользователю
+  /// сообщается, что их нужно прикрепить заново.
+  void _dropPhotosForNewIdentity() {
+    final previous = attachIssue;
+    var lost = pending.isNotEmpty;
+    _dropPending();
+    attachIssue = previous;
+    for (final o in List<_Outgoing>.of(_outgoing.values)) {
+      if (o.attachments.isEmpty) continue;
+      lost = true;
+      _stripAttachments(o);
+    }
+    if (lost) attachIssue = AttachIssue.lost;
+  }
+
+  /// Убирает фото из исходящей реплики. Если после этого отправлять нечего
+  /// (только фото), реплика забывается целиком. Возвращает `true`, если она
+  /// осталась.
+  bool _stripAttachments(_Outgoing o) {
+    final shown = _localFor(o.cmid)?.message?.text ?? o.text;
+    store.removeLocal(o.cmid);
+    if (o.text.isEmpty && o.replyTo == null) {
+      _queue.remove(o);
+      _outgoing.remove(o.cmid);
+      return false;
+    }
+    o.attachments = const <ChatAttachment>[];
+    o.kind = o.replyTo != null ? o.kind : 'text';
+    _addLocal(o, shown);
+    return true;
+  }
+
   // ------------------------------------------------------------ реальное время
+
+  /// Токен, с которым запущен поток: по нему сверяется `session.ended`.
+  String? _channelToken;
 
   void _startChannel(int lastEventId) {
     final f = channelFactory;
     if (f == null) return;
     _channel ??= f(_onRealtime, _onChannelError);
-    _channel!.start(lastEventId);
+    _restartChannel(_channel!, lastEventId);
+  }
+
+  void _restartChannel(RealtimeChannel ch, int lastEventId) {
+    _channelToken = tokens.currentToken;
+    ch.start(lastEventId);
   }
 
   void _onChannelError(AquaChatApiException e) {
@@ -289,6 +441,10 @@ class ChatController extends ChangeNotifier {
       _handleError(e);
     } else if (e.code == 'CHANNEL_KEY_INVALID') {
       _handleError(e);
+    } else if (isTerminalChannelError(e)) {
+      // Чат недоступен клиенту (вне пилота, канал не включён) или нужен токен:
+      // поток не переподключается, экран сообщает и откроется позже.
+      if (phase == ChatPhase.ready) _handleError(e);
     } else if (e.code == 'TOKEN_UNAVAILABLE' || e.isTokenError) {
       // Повторный отказ токена: «временно недоступен» и повтор позже.
       if (phase == ChatPhase.ready) _handleError(e);
@@ -340,28 +496,41 @@ class ChatController extends ChangeNotifier {
   Future<void> _onSessionEnded(String reason) async {
     final ch = _channel;
     if (ch == null || _disposed) return;
+    final sess = _session;
     final last = ch.lastEventId;
     if (reason == 'guest_merged') {
       await guest.clear();
       if (tokens.hasToken) {
-        ch.start(last);
+        _restartChannel(ch, last);
       } else {
         await open(silent: true);
       }
       return;
     }
     if (reason == 'token_expired' || reason == 'token_revoked') {
-      final r = await tokens.refreshAfterRejection(null);
-      if (_disposed) return;
+      final used = _channelToken;
+      TokenResult r;
+      if (reason == 'token_expired') {
+        // Токен мог уже обновиться (таймер экрана): сначала берём текущий и
+        // зовём провайдера принудительно, только если поток шёл с этим же.
+        r = await tokens.acquire();
+        if (r.token != null && r.token == used) {
+          r = await tokens.refreshAfterRejection(used);
+        }
+      } else {
+        r = await tokens.refreshAfterRejection(null);
+      }
+      if (_disposed || sess != _session) return;
       if (r.unavailable) {
         _handleError(const AquaChatApiException('TOKEN_UNAVAILABLE', 0));
       } else {
-        ch.start(last);
+        _restartChannel(ch, last);
       }
       return;
     }
-    Timer(const Duration(seconds: 3), () {
-      if (!_disposed) ch.start(last);
+    _sessionTimer?.cancel();
+    _sessionTimer = Timer(const Duration(seconds: 3), () {
+      if (!_disposed && sess == _session) _restartChannel(ch, last);
     });
   }
 
@@ -386,7 +555,7 @@ class ChatController extends ChangeNotifier {
     if (state == AppLifecycleState.paused) {
       ch.stop();
     } else if (state == AppLifecycleState.resumed && phase == ChatPhase.ready) {
-      ch.start(ch.lastEventId);
+      _restartChannel(ch, ch.lastEventId);
       unawaited(refreshUnread());
     }
   }
@@ -404,9 +573,11 @@ class ChatController extends ChangeNotifier {
     _tokenTimer?.cancel();
     final d = tokens.timeUntilRefresh();
     if (d == null) return;
+    final sess = _session;
     _tokenTimer = Timer(d + const Duration(seconds: 1), () async {
-      if (_disposed) return;
+      if (_disposed || sess != _session) return;
       await tokens.acquire();
+      if (_disposed || sess != _session) return;
       _scheduleTokenRefresh();
     });
   }
@@ -416,26 +587,35 @@ class ChatController extends ChangeNotifier {
   Future<void> loadOlder() async {
     final cursor = nextCursor;
     if (cursor == null || loadingOlder || phase != ChatPhase.ready) return;
+    final sess = _session;
     loadingOlder = true;
     _notify();
     try {
       final page = await api.messages(before: cursor);
-      if (_disposed) return;
-      store.addAll(page.items);
+      // Выход или смена клиента за время запроса: страница чужая.
+      if (_disposed || sess != _session) return;
+      store.addPage(page.items, older: true);
       nextCursor = page.next;
     } on AquaChatApiException catch (e) {
       log.d('history failed: ${e.code}');
     } finally {
-      loadingOlder = false;
+      if (sess == _session) loadingOlder = false;
       _notify();
     }
   }
 
   // --------------------------------------------------------------- отправка
 
+  /// Длина текста для сервера: символы (кодовые точки), не единицы UTF-16.
+  bool _tooLong(String t) => t.runes.length > limits.textMaxLength;
+
   void sendText(String text) {
     final t = text.trim();
-    if (t.isEmpty || t.length > limits.textMaxLength) return;
+    if (t.isEmpty) return;
+    if (_tooLong(t)) {
+      _issue(AttachIssue.textTooLong);
+      return;
+    }
     _enqueue(_Outgoing(uuidV4(), t, 'text', null), t);
   }
 
@@ -552,8 +732,8 @@ class ChatController extends ChangeNotifier {
         cancel: p.cancel,
         onProgress: (sent, total) {
           if (_disposed || p.cancel.isCancelled || total <= 0) return;
+          // Только своя миниатюра, без перерисовки всего экрана.
           p.progress = sent / total;
-          _notify();
         },
       );
       if (_disposed || p.cancel.isCancelled) return;
@@ -591,6 +771,9 @@ class ChatController extends ChangeNotifier {
         return AttachIssue.rateLimited;
       case 501:
         return AttachIssue.notAvailable;
+      case 503:
+        // Хранилище вложений не настроено или недоступно: не «нет связи».
+        if (e.code == 'SERVICE_UNAVAILABLE') return AttachIssue.unavailable;
     }
     if (e.isNetwork || e.status == 0 || e.status >= 500) {
       return AttachIssue.network;
@@ -632,11 +815,19 @@ class ChatController extends ChangeNotifier {
   bool submit(String text) {
     final t = text.trim();
     if (pending.isEmpty) {
-      if (t.isEmpty || t.length > limits.textMaxLength) return false;
+      if (t.isEmpty) return false;
+      if (_tooLong(t)) {
+        _issue(AttachIssue.textTooLong);
+        return false;
+      }
       sendText(t);
       return true;
     }
-    if (!pendingReady || t.length > limits.textMaxLength) return false;
+    if (!pendingReady) return false;
+    if (_tooLong(t)) {
+      _issue(AttachIssue.textTooLong);
+      return false;
+    }
     final atts = <ChatAttachment>[for (final p in pending) p.attachment!];
     pending.clear();
     attachIssue = null;
@@ -661,6 +852,7 @@ class ChatController extends ChangeNotifier {
   }
 
   void _enqueue(_Outgoing o, String shownText) {
+    if (attachIssue == AttachIssue.textTooLong) attachIssue = null;
     _outgoing[o.cmid] = o;
     _queue.add(o);
     _addLocal(o, shownText);
@@ -704,6 +896,7 @@ class ChatController extends ChangeNotifier {
     final o = _outgoing[clientMessageId];
     if (o == null) return;
     if (!_queue.contains(o)) _queue.add(o);
+    store.setPinned(clientMessageId, true);
     _setState(clientMessageId, SendState.sending);
     unawaited(_pump());
   }
@@ -715,6 +908,7 @@ class ChatController extends ChangeNotifier {
     try {
       while (_queue.isNotEmpty && !_disposed) {
         final o = _queue.first;
+        final sess = _session;
         _setState(o.cmid, SendState.sending);
         try {
           final item = await api.postMessage(
@@ -724,6 +918,11 @@ class ChatController extends ChangeNotifier {
             attachmentIds: <String>[for (final a in o.attachments) a.id],
           );
           if (_disposed) return;
+          if (sess != _session) {
+            // Выход или смена клиента за время запроса: ответ чужой, в ленту
+            // не попадает. Реплика, оставшаяся в очереди, уйдёт заново.
+            continue;
+          }
           _queue.remove(o);
           _outgoing.remove(o.cmid);
           _pumpFails = 0;
@@ -737,10 +936,11 @@ class ChatController extends ChangeNotifier {
             emit(AquaChatEvent(
                 'message_sent', <String, String>{'kind': o.kind}));
           }
-          _setTyping(false);
+          // «Печатает…» гасят `typing:false`, ответ ассистента или таймаут.
           _notify();
         } on AquaChatApiException catch (e) {
           if (_disposed) return;
+          if (sess != _session) continue;
           if (e.status == 426) {
             _handleError(e);
             _setState(o.cmid, SendState.failed);
@@ -763,6 +963,15 @@ class ChatController extends ChangeNotifier {
             _notify();
             continue;
           }
+          if (e.code == 'ATTACHMENT_INVALID' && o.attachments.isNotEmpty) {
+            // Сервер не принимает эти фото (чужие, уже отправлены): повтор
+            // бесполезен. Фото убираем, остальное отправляем, просим
+            // прикрепить заново.
+            _stripAttachments(o);
+            attachIssue = AttachIssue.lost;
+            _notify();
+            continue;
+          }
           final retryable = e.isNetwork ||
               e.status == 0 ||
               e.status >= 500 ||
@@ -771,8 +980,11 @@ class ChatController extends ChangeNotifier {
               e.isTokenError;
           _setState(o.cmid, SendState.failed);
           if (!retryable) {
-            // Эта реплика не уйдёт; следующие не блокируем.
+            // Эта реплика не уйдёт сама; следующие не блокируем, а она не
+            // висит внизу под новыми сообщениями сервера.
             _queue.remove(o);
+            store.setPinned(o.cmid, false);
+            _notify();
             continue;
           }
           _pumpFails++;
@@ -795,8 +1007,8 @@ class ChatController extends ChangeNotifier {
   /// Последний элемент ленты виден на экране: отметить прочтение, не чаще раза в 2 с.
   void noteLastVisible() {
     if (_disposed || phase != ChatPhase.ready) return;
-    final last = _lastServerItem();
-    if (last == null || last.isClient || last.id == _lastReadSent) return;
+    final last = _readTarget();
+    if (last == null || last.id == _lastReadSent) return;
     if (_readTimer != null) return;
     final at = _lastReadAt;
     final wait = at == null
@@ -812,30 +1024,45 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  FeedItem? _lastServerItem() {
+  /// Что отмечать прочитанным: новейший элемент не клиента с настоящим
+  /// серверным идентификатором (`p_` — собственная реплика, `a_` — запасной
+  /// ответ, которого нет в хранилище). Отклонённый сервером (422) не повторяем.
+  FeedItem? _readTarget() {
     final items = store.items;
     for (var i = items.length - 1; i >= 0; i--) {
-      if (!items[i].isLocal) return items[i];
+      final it = items[i];
+      if (it.isLocal || it.isClient) continue;
+      if (it.id.startsWith('p_') || it.id.startsWith('a_')) continue;
+      return _rejectedReads.contains(it.id) ? null : it;
     }
     return null;
   }
 
   Future<void> _sendRead() async {
-    final last = _lastServerItem();
+    final last = _readTarget();
     if (last == null || _disposed || last.id == _lastReadSent) return;
+    final sess = _session;
     _lastReadAt = DateTime.now();
     _lastReadSent = last.id;
     try {
       final n = await api.read(last.id);
+      if (sess != _session) return;
       if (n != null) setUnread(n);
     } on AquaChatApiException catch (e) {
       log.d('read failed: ${e.code}');
-      _lastReadSent = null;
+      if (sess != _session) return;
+      if (e.status == 422) {
+        // Сервер не знает этот идентификатор: больше не пробуем.
+        _rejectedReads.add(last.id);
+      } else {
+        _lastReadSent = null;
+      }
     }
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _openGen++;
     _retryTimer?.cancel();
@@ -843,6 +1070,7 @@ class ChatController extends ChangeNotifier {
     _tokenTimer?.cancel();
     _readTimer?.cancel();
     _pumpTimer?.cancel();
+    _sessionTimer?.cancel();
     _channel?.stop();
     _dropPending();
     super.dispose();

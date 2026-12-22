@@ -44,9 +44,15 @@ abstract final class AquaChat {
   static final StreamController<AquaChatEvent> _events =
       StreamController<AquaChatEvent>.broadcast();
 
-  static ChatController? _active;
-  static int _openScreens = 0;
+  /// Все живые экраны чата (маршрут `open()` и `AquaChatView`). Экран один,
+  /// но вкладка и маршрут могут оказаться вместе: `logout()` и новый `startUp`
+  /// касаются каждого.
+  static final Set<_ChatHostState> _hosts = <_ChatHostState>{};
   static bool _routeOpen = false;
+  static Clock _clock = const SystemClock();
+  static DateTime? _firstStartUpAt;
+  static int _pushOpenAttempts = 0;
+  static bool? _debugFirstFrameRasterized;
 
   // Доступность (SDK-27)
   static bool? _availability;
@@ -65,6 +71,12 @@ abstract final class AquaChat {
 
   /// Инициализация. Повторный вызов (например, после входа клиента) обновляет
   /// параметры и переводит открытый гостевой чат в режим клиента.
+  ///
+  /// [serverUrl] обязателен: боевого адреса сервера пока нет, для проверки
+  /// интеграции есть песочница `https://assistant-sandbox.service.appsol.ru`.
+  /// [appVersion] пакет не определяет сам (нет зависимости от
+  /// `package_info_plus`): передавайте версию своего приложения, иначе сервер
+  /// видит `unknown`.
   static Future<void> startUp({
     required String channelKey,
     required Future<String?> Function() tokenProvider,
@@ -99,6 +111,8 @@ abstract final class AquaChat {
       final av =
           (appVersion == null || appVersion.isEmpty) ? 'unknown' : appVersion;
 
+      _clock = clock;
+      _firstStartUpAt ??= clock.now();
       final wasStarted = _started;
       var guest = _guest;
       if (guest == null) {
@@ -153,8 +167,10 @@ abstract final class AquaChat {
       }
 
       if (wasStarted) {
-        final a = _active;
-        if (a != null && !a.disposed) unawaited(a.restart());
+        // Новый клиент или провайдер: каждый открытый экран открывается заново.
+        for (final c in _liveControllers()) {
+          unawaited(c.restart());
+        }
       }
       unawaited(_refreshUnread());
       _watchLifecycle();
@@ -200,20 +216,34 @@ abstract final class AquaChat {
     String? orderId,
     required String source,
   }) async {
-    _lastContext = context;
-    if (_routeOpen) {
-      // Второй экземпляр не открываем: новый заказ уходит серверу.
-      final a = _active;
-      if (a != null && !a.disposed && orderId != null && orderId != a.orderId) {
-        unawaited(a.changeOrder(orderId));
+    if (context.mounted) _lastContext = context;
+    final live = _liveControllers();
+    if (live.isNotEmpty || _routeOpen) {
+      // Второй экземпляр не открываем: уже открытому передаётся заказ, а
+      // закрытый `logout()` открывается заново. Вкладку с `AquaChatView`
+      // переключает приложение.
+      for (final a in live) {
+        if (orderId != null && orderId != a.orderId) {
+          unawaited(a.changeOrder(orderId));
+        } else {
+          unawaited(a.ensureOpen());
+        }
       }
       return;
     }
-    final nav = Navigator.maybeOf(context, rootNavigator: true);
+    final nav = _navigatorFor(context);
     if (nav == null) {
       _log.d('no Navigator found for open()');
       return;
     }
+    await _pushRoute(nav, orderId: orderId, source: source);
+  }
+
+  static Future<void> _pushRoute(
+    NavigatorState nav, {
+    String? orderId,
+    required String source,
+  }) async {
     _routeOpen = true;
     try {
       await nav.push(MaterialPageRoute<void>(
@@ -225,7 +255,33 @@ abstract final class AquaChat {
     }
   }
 
-  static bool get isOpen => _openScreens > 0;
+  /// Навигатор для маршрута: контекст вызова, затем `navigatorKey`, последний
+  /// известный контекст и поиск по дереву. Размонтированные контексты
+  /// пропускаются.
+  static NavigatorState? _navigatorFor(BuildContext? context) {
+    NavigatorState? of(BuildContext? c) {
+      if (c == null || !c.mounted) return null;
+      try {
+        return Navigator.maybeOf(c, rootNavigator: true);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    return of(context) ??
+        _navigatorKey?.currentState ??
+        of(_lastContext) ??
+        of(_findRootNavigatorContext());
+  }
+
+  static List<ChatController> _liveControllers() => <ChatController>[
+        for (final h in _hosts)
+          if (h._controller != null && !h._controller!.disposed) h._controller!,
+      ];
+
+  /// Чат виден на экране: маршрут сверху и вкладка не скрыта. Один лишь
+  /// смонтированный экран (скрытая вкладка, закрытый другим маршрутом) не в счёт.
+  static bool get isOpen => _hosts.any((h) => h._visible);
 
   static ValueListenable<int> get unreadCount => _unread;
 
@@ -286,7 +342,9 @@ abstract final class AquaChat {
     );
   }
 
-  /// Выход: токен, лента, счётчик, гостевой id.
+  /// Выход: токен, лента, счётчик, гостевой id. Открытые экраны стираются и
+  /// остаются закрытыми: tokenProvider не вызывается, пока приложение снова не
+  /// вызовет `open()` или `startUp()`.
   static Future<void> logout() async {
     _requireStarted();
     _tokens?.logout();
@@ -296,10 +354,8 @@ abstract final class AquaChat {
     _availability = null;
     _availabilityAt = null;
     _availabilityInflight = null;
-    final a = _active;
-    if (a != null && !a.disposed) {
-      a.channel?.stop();
-      unawaited(a.restart(wipe: true));
+    for (final c in _liveControllers()) {
+      await c.restart(wipe: true);
     }
     // TODO(с версии 0.2, когда сервер включит push): отвязка push-устройства
     // DELETE /channel/v1/push-devices/{device_id}.
@@ -438,8 +494,15 @@ abstract final class AquaChat {
         DateTime.now().difference(r) <= const Duration(seconds: 2)) {
       return true;
     }
-    // Холодный старт: первый кадр ещё не показан.
-    return !WidgetsBinding.instance.firstFrameRasterized;
+    // Холодный старт: уведомление, запустившее приложение, приходит сразу
+    // после первого `startUp` (иногда уже после первого кадра).
+    final first = _firstStartUpAt;
+    if (first != null &&
+        _clock.now().difference(first) <= const Duration(seconds: 5)) {
+      return true;
+    }
+    return !(_debugFirstFrameRasterized ??
+        WidgetsBinding.instance.firstFrameRasterized);
   }
 
   static void _tapOpen() {
@@ -458,19 +521,28 @@ abstract final class AquaChat {
 
   static void _tryOpenFromPush() {
     if (!_pendingOpenFromPush || !_started) return;
-    if (isOpen || _routeOpen) {
+    if (_hosts.isNotEmpty || _routeOpen) {
+      // Чат уже есть (виден или во вкладке): второй не открываем.
       _pendingOpenFromPush = false;
+      for (final c in _liveControllers()) {
+        unawaited(c.ensureOpen());
+      }
       return;
     }
-    final ctx = _navigatorKey?.currentContext ??
-        _lastContext ??
-        _findRootNavigatorContext();
-    if (ctx == null) {
-      _log.d('no Navigator for push tap: set navigatorKey in startUp');
+    final nav = _navigatorFor(null);
+    if (nav == null) {
+      // Навигатора ещё нет (холодный старт) или контекст ушёл: открытие не
+      // теряется, повторяем на следующих кадрах.
+      if (++_pushOpenAttempts <= 30) {
+        _scheduleOpenFromPush();
+      } else {
+        _log.d('no Navigator for push tap: set navigatorKey in startUp');
+      }
       return;
     }
     _pendingOpenFromPush = false;
-    unawaited(_openInternal(ctx, source: 'push'));
+    _pushOpenAttempts = 0;
+    unawaited(_pushRoute(nav, source: 'push'));
   }
 
   static BuildContext? _findRootNavigatorContext() {
@@ -506,8 +578,15 @@ abstract final class AquaChat {
 
   @visibleForTesting
   static void resetForTest() {
-    _active?.dispose();
-    _active = null;
+    for (final c in _liveControllers()) {
+      c.dispose();
+    }
+    _hosts.clear();
+    _lastContext = null;
+    _firstStartUpAt = null;
+    _clock = const SystemClock();
+    _pushOpenAttempts = 0;
+    _debugFirstFrameRasterized = null;
     _started = false;
     _tokens = null;
     _transport = null;
@@ -522,9 +601,22 @@ abstract final class AquaChat {
     _pushToken = null;
     _pendingOpenFromPush = false;
     _seenPushIds.clear();
-    _openScreens = 0;
     _routeOpen = false;
   }
+
+  @visibleForTesting
+  static bool debugLooksLikeTap({bool repeated = false}) =>
+      _looksLikeTap(repeated);
+
+  @visibleForTesting
+  static set debugFirstFrameRasterized(bool? v) =>
+      _debugFirstFrameRasterized = v;
+
+  @visibleForTesting
+  static int get debugLiveCount => _hosts.length;
+
+  @visibleForTesting
+  static List<ChatController> get debugControllers => _liveControllers();
 
   @visibleForTesting
   static bool get debugPendingPushOpen => _pendingOpenFromPush;
@@ -563,18 +655,23 @@ class ChatScreenHost extends StatefulWidget {
   State<ChatScreenHost> createState() => _ChatScreenHostState();
 }
 
+typedef _ChatHostState = _ChatScreenHostState;
+
 class _ChatScreenHostState extends State<ChatScreenHost> {
   ChatController? _controller;
   Object? _error;
+
+  /// Экран виден: маршрут сверху, вкладка не скрыта. Пока не построен — нет.
+  bool _visible = false;
 
   @override
   void initState() {
     super.initState();
     try {
-      final c = AquaChat._createController(
+      _controller = AquaChat._createController(
           orderId: widget.orderId, source: widget.source);
-      _controller = c;
-      AquaChat._active = c;
+      AquaChat._hosts.add(this);
+      AquaChat._pendingOpenFromPush = false;
     } on StateError catch (e) {
       _error = e;
     }
@@ -586,6 +683,14 @@ class _ChatScreenHostState extends State<ChatScreenHost> {
     if (widget.orderId != old.orderId && widget.orderId != null) {
       unawaited(_controller?.changeOrder(widget.orderId));
     }
+  }
+
+  @override
+  void dispose() {
+    AquaChat._hosts.remove(this);
+    // Контекст этого экрана больше не годится для открытия маршрутов.
+    if (identical(AquaChat._lastContext, context)) AquaChat._lastContext = null;
+    super.dispose();
   }
 
   @override
@@ -608,19 +713,17 @@ class _ChatScreenHostState extends State<ChatScreenHost> {
       config: AquaChat._config(),
       showAppBar: widget.showAppBar,
       ownsController: true,
-      onMounted: () {
-        AquaChat._openScreens++;
-        AquaChat._pendingOpenFromPush = false;
-      },
-      onDisposed: () {
-        AquaChat._openScreens--;
-        if (identical(AquaChat._active, c)) AquaChat._active = null;
-      },
+      onVisibilityChanged: (v) => _visible = v,
     );
   }
 }
 
 /// Чат как виджет для вставки в навигацию приложения (вкладка, маршрут).
+///
+/// Ставьте внутрь `Scaffold` (или вашего экрана с `SafeArea`): поле ввода
+/// поднимается над клавиатурой и индикатором «домой». Одновременно живёт один
+/// чат: `AquaChat.open()` при смонтированном `AquaChatView` ничего не пушит,
+/// а только передаёт заказ и открывает чат после `logout()`.
 class AquaChatView extends StatelessWidget {
   const AquaChatView({super.key, this.orderId});
 

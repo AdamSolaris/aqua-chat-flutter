@@ -6,13 +6,18 @@ Flutter-пакет чата с ассистентом Aqua Delivery для iOS �
 ```dart
 await AquaChat.startUp(
   channelKey: 'ключ канала',
-  serverUrl: Uri.parse('https://…'),
-  appVersion: '2.14.0+512',
+  serverUrl: Uri.parse('https://…'), // обязателен
+  appVersion: '2.14.0+512',          // передавайте всегда
   tokenProvider: () async => await api.getChatToken(), // null — гость
   onLink: (link) => router.handle(link),
 );
 AquaChat.open(context);
 ```
+
+`serverUrl` обязателен: боевого адреса сервера пока нет, для проверки
+используйте песочницу `https://assistant-sandbox.service.appsol.ru`.
+`appVersion` пакет сам не определяет (без неё сервер видит `unknown`), поэтому
+передавайте её из своего приложения.
 
 Возможности: лента с карточками и кнопками, фото (камера и галерея, до 5 в
 сообщении, у гостя до 2, проверка типа и размера, прогресс и отмена загрузки,
@@ -24,5 +29,6 @@ AquaChat.open(context);
 Полная инструкция для мобильной команды: [doc/INTEGRATION.md](doc/INTEGRATION.md).
 Пример-приложение с песочницей: [example/](example/).
 
-Пока не работает: регистрация push-устройства.
+Пока не работает: регистрация push-устройства; гостевая переписка после входа
+не переносится (сервер отвечает `merged: false`).
 Лицензия: проприетарная, см. LICENSE.

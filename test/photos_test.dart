@@ -495,14 +495,17 @@ void main() {
       c.dispose();
     });
 
-    test('ошибки сервера 413/415/422/429/сеть/501 — свои сообщения', () async {
+    test('ошибки сервера 413/415/422/429/501/503/сеть — свои сообщения',
+        () async {
       final codes = <int, (String, AttachIssue)>{
         413: ('ATTACHMENT_TOO_LARGE', AttachIssue.tooLarge),
         415: ('ATTACHMENT_TYPE_NOT_ALLOWED', AttachIssue.badType),
         422: ('ATTACHMENT_INVALID', AttachIssue.invalid),
         429: ('RATE_LIMITED', AttachIssue.rateLimited),
         501: ('NOT_IMPLEMENTED', AttachIssue.notAvailable),
-        503: ('UNAVAILABLE', AttachIssue.network),
+        // Бакет вложений не настроен: сервер отвечает 503 SERVICE_UNAVAILABLE.
+        503: ('SERVICE_UNAVAILABLE', AttachIssue.unavailable),
+        502: ('BAD_GATEWAY', AttachIssue.network),
       };
       for (final e in codes.entries) {
         final s =
@@ -523,6 +526,9 @@ void main() {
           ChatController.attachIssueFor(
               const AquaChatApiException('NETWORK', 0)),
           AttachIssue.network);
+      // Текст для 503 говорит «временно недоступна», а не «нет связи».
+      expect(const AquaChatTexts().attachIssueText(AttachIssue.unavailable),
+          contains('временно недоступна'));
     });
 
     test('повтор загрузки после сбоя и удаление неудавшегося фото', () async {

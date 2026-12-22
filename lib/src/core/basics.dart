@@ -118,6 +118,11 @@ class GuestIdHolder {
   final AquaLog _log;
   String? value;
 
+  /// Гостевой id, на `merge_guest_id` которого сервер уже ответил
+  /// `merged: false` (в этой версии сервер гостевую ленту не присоединяет):
+  /// повторно его не отправляем.
+  String? mergeDeclinedFor;
+
   void useStorage(AquaChatStorage s) => _storage = s;
 
   Future<void> load() async {
@@ -139,6 +144,7 @@ class GuestIdHolder {
 
   Future<void> clear() async {
     value = null;
+    mergeDeclinedFor = null;
     try {
       await _storage.delete(kGuestIdKey);
     } catch (e) {
@@ -146,3 +152,11 @@ class GuestIdHolder {
     }
   }
 }
+
+/// Ответы потока `/events`, после которых переподключаться бесполезно:
+/// клиент вне пилота (`403 NOT_AVAILABLE`), канал не включён (`404 NOT_FOUND`),
+/// нужен токен (`401 TOKEN_REQUIRED`).
+bool isTerminalChannelError(AquaChatApiException e) =>
+    (e.status == 403 && e.code == 'NOT_AVAILABLE') ||
+    (e.status == 404 && e.code == 'NOT_FOUND') ||
+    (e.status == 401 && e.code == 'TOKEN_REQUIRED');

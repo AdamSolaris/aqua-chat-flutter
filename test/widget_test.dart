@@ -5,6 +5,7 @@ import 'package:aqua_chat/src/ui/chat_screen.dart';
 import 'package:aqua_chat/src/ui/feed_widgets.dart';
 import 'package:aqua_chat/src/ui/texts.dart';
 import 'package:aqua_chat/src/ui/theme.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,10 +28,13 @@ Map<String, dynamic> openAction(String label) => <String, dynamic>{
     };
 
 class _Setup {
-  _Setup(this.h, this.controller, this.links);
+  _Setup(this.h, this.controller, this.links, this.launched);
   final Harness h;
   final ChatController controller;
   final List<AquaChatLink> links;
+
+  /// Адреса, которые пакет открыл сам (ссылки из текста).
+  final List<Uri> launched;
 }
 
 Future<_Setup> pumpChat(
@@ -38,12 +42,18 @@ Future<_Setup> pumpChat(
   List<Map<String, dynamic>> items, {
   bool withOnLink = true,
   List<Map<String, dynamic>> start = const [],
+  Map<String, dynamic>? handoff,
 }) async {
   final links = <AquaChatLink>[];
+  final launched = <Uri>[];
   final h = Harness(handler: (req) {
     if (req.path.endsWith('/open')) {
-      return jsonRes(
-          openJson(mode: 'guest', guestId: 'g_1', items: items, start: start));
+      return jsonRes(openJson(
+          mode: 'guest',
+          guestId: 'g_1',
+          items: items,
+          start: start,
+          handoff: handoff));
     }
     if (req.path.endsWith('/messages') && req.method == 'POST') {
       return jsonRes(<String, dynamic>{
@@ -74,7 +84,10 @@ Future<_Setup> pumpChat(
               return true;
             }
           : null,
-      launcher: (_) async => true,
+      launcher: (u) async {
+        launched.add(u);
+        return true;
+      },
     ),
   );
   await tester.pumpWidget(MaterialApp(
@@ -86,7 +99,7 @@ Future<_Setup> pumpChat(
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
   });
-  return _Setup(h, controller, links);
+  return _Setup(h, controller, links, launched);
 }
 
 void main() {
@@ -190,23 +203,67 @@ void main() {
     expect(find.text('Позвонить'), findsOneWidget);
   });
 
-  testWidgets('HTML показан текстом, не исполняется', (tester) async {
+  /// Нажать ссылку в тексте: вызывает обработчик у распознавателя нажатия.
+  void tapLink(WidgetTester tester, String text) {
+    final rich = tester.widget<RichText>(find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText().contains(text)));
+    var done = false;
+    rich.text.visitChildren((span) {
+      if (span is TextSpan && span.text == text && span.recognizer != null) {
+        (span.recognizer! as TapGestureRecognizer).onTap!();
+        done = true;
+        return false;
+      }
+      return true;
+    });
+    expect(done, isTrue, reason: 'ссылка «$text» не найдена');
+  }
+
+  testWidgets(
+      'текст ассистента приходит с сущностями (так отвечает сервер): '
+      'на экране обычные символы, HTML не исполняется', (tester) async {
+    // Настоящий ответ сервера: `<`, `>` и `&` заменены на &lt; &gt; &amp;.
     await pumpChat(tester, <Map<String, dynamic>>[
       feedItemJson('a:1',
-          text: '<b>Привет</b> <a href="javascript:x">ссылка</a>'),
+          text:
+              '&lt;b&gt;Привет&lt;/b&gt; &lt;a href="javascript:x"&gt;ссылка&lt;/a&gt; '
+              'Tom &amp;amp; Jerry'),
     ]);
-    expect(find.text('<b>Привет</b> <a href="javascript:x">ссылка</a>'),
+    expect(
+        find.text('<b>Привет</b> <a href="javascript:x">ссылка</a> '
+            'Tom &amp; Jerry'),
         findsOneWidget);
+    expect(find.textContaining('&lt;'), findsNothing);
+  });
+
+  testWidgets('ссылка с & в адресе: открывается с настоящим &', (tester) async {
+    final s = await pumpChat(tester, <Map<String, dynamic>>[
+      feedItemJson('a:1',
+          text: '[Отследить](https://example.com/a?x=1&amp;y=2) '
+              'и https://example.com/b?p=1&amp;q=2.'),
+    ]);
+    tapLink(tester, 'Отследить');
+    expect(s.launched.single.toString(), 'https://example.com/a?x=1&y=2');
+    tapLink(tester, 'https://example.com/b?p=1&q=2');
+    expect(s.launched.last.toString(), 'https://example.com/b?p=1&q=2');
+  });
+
+  testWidgets('текст клиента сервер не экранирует: &lt; остаётся как есть',
+      (tester) async {
+    await pumpChat(tester, <Map<String, dynamic>>[
+      feedItemJson('c:1', role: 'client', text: 'a &lt; b'),
+    ]);
+    expect(find.text('a &lt; b'), findsOneWidget);
   });
 
   testWidgets(
-      'плашка статуса, неизвестный вид плашки игнорируется, передача специалисту',
-      (tester) async {
+      'плашка статуса: только новейшая, неизвестный вид игнорируется, '
+      'пока идёт передача специалисту', (tester) async {
     final banner = feedItemJson('b:1', text: '')
       ..['message'] = null
       ..['status_banner'] = <String, dynamic>{
         'type': 'warning',
-        'text': 'Курьер задерживается'
+        'text': 'Старая плашка'
       };
     final unknown = feedItemJson('b:2', text: '')
       ..['message'] = null
@@ -214,13 +271,42 @@ void main() {
         'type': 'sparkle',
         'text': 'Не рисуется'
       };
-    await pumpChat(tester, <Map<String, dynamic>>[
-      banner,
-      unknown,
-      feedItemJson('a:1', eventId: 5, text: 'Ок')
-    ]);
-    expect(find.text('Курьер задерживается'), findsOneWidget);
+    final newest = feedItemJson('a:1', eventId: 5, text: 'Ок')
+      ..['status_banner'] = <String, dynamic>{
+        'type': 'info',
+        'text': 'Вопрос передан специалисту'
+      };
+    await pumpChat(
+      tester,
+      <Map<String, dynamic>>[banner, unknown, newest],
+      handoff: <String, dynamic>{'status': 'waiting'},
+    );
+    expect(find.text('Вопрос передан специалисту'), findsOneWidget);
+    expect(find.text('Старая плашка'), findsNothing);
     expect(find.text('Не рисуется'), findsNothing);
+    // Плашка уже говорит о передаче: полоса «Вопрос у специалиста» не нужна.
+    expect(find.text(const AquaChatTexts().handoffWaiting), findsNothing);
+  });
+
+  testWidgets('плашка скрыта, когда передача не идёт', (tester) async {
+    final item = feedItemJson('a:1', eventId: 5, text: 'Ок')
+      ..['status_banner'] = <String, dynamic>{
+        'type': 'info',
+        'text': 'Вопрос передан специалисту'
+      };
+    await pumpChat(tester, <Map<String, dynamic>>[item],
+        handoff: <String, dynamic>{'status': 'resolved'});
+    expect(find.text('Вопрос передан специалисту'), findsNothing);
+    expect(find.text(const AquaChatTexts().handoffWaiting), findsNothing);
+  });
+
+  testWidgets('передача идёт, плашки нет: показана полоса', (tester) async {
+    await pumpChat(
+      tester,
+      <Map<String, dynamic>>[feedItemJson('a:1', eventId: 5, text: 'Ок')],
+      handoff: <String, dynamic>{'status': 'waiting'},
+    );
+    expect(find.text(const AquaChatTexts().handoffWaiting), findsOneWidget);
   });
 
   testWidgets(
@@ -321,6 +407,8 @@ void main() {
       ]),
     ]);
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
     handle.dispose();
   });
 }

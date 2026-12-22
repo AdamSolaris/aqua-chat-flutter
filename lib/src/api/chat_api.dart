@@ -11,6 +11,12 @@ class ChatApi {
 
   final Transport transport;
 
+  /// Сервер ответил `403 NOT_AVAILABLE`: клиент вне пилота, `GET /unread`
+  /// больше не зовём до следующего `startUp` (новый `ChatApi`).
+  bool _unreadBlocked = false;
+
+  bool get unreadBlocked => _unreadBlocked;
+
   Future<bool> availability() async {
     final r = await transport.send(
       'GET',
@@ -72,7 +78,14 @@ class ChatApi {
   }
 
   Future<int?> unread() async {
-    final r = await transport.send('GET', '/unread');
+    if (_unreadBlocked) return null;
+    final Map<String, dynamic> r;
+    try {
+      r = await transport.send('GET', '/unread');
+    } on AquaChatApiException catch (e) {
+      if (e.status == 403 && e.code == 'NOT_AVAILABLE') _unreadBlocked = true;
+      rethrow;
+    }
     final v = r['unread_count'];
     return v is num ? v.toInt() : null;
   }

@@ -79,7 +79,7 @@ class _SandboxScreenState extends State<SandboxScreen> {
     await AquaChat.startUp(
       channelKey: _channelKey.text.trim(),
       serverUrl: server,
-      appVersion: '0.1.0+1',
+      appVersion: '0.2.0+1',
       debugLog: true,
       tokenProvider: sandboxTokenProvider(
         serverUrl: server,
@@ -97,8 +97,10 @@ class _SandboxScreenState extends State<SandboxScreen> {
 
   Future<void> _signInOut() async {
     if (_signedIn) {
-      await AquaChat.logout();
+      // Сначала сессия приложения: tokenProvider больше не должен отдавать
+      // токен клиента. Только потом logout() пакета.
       setState(() => _signedIn = false);
+      await AquaChat.logout();
     } else {
       setState(() => _signedIn = _profile != 'guest');
       await _startUp(); // повторный startUp переводит гостя в режим клиента

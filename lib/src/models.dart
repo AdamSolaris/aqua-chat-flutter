@@ -208,13 +208,18 @@ class ChatAttachment {
   /// Когда истекают подписанные ссылки; новые — `GET /attachments/{id}`.
   final DateTime? expiresAt;
 
+  /// Вложение без `url`, но с `id` остаётся в ленте: ссылки приходят
+  /// отдельным запросом `GET /attachments/{id}` ([hasUrl] — `false`).
+  bool get hasUrl => url.isNotEmpty;
+
   static ChatAttachment? fromJson(Map<String, dynamic> m) {
     final url = _s(m['url']);
-    if (url == null) return null;
+    final id = _s(m['id']) ?? '';
+    if ((url == null || url.isEmpty) && id.isEmpty) return null;
     return ChatAttachment(
-      id: _s(m['id']) ?? '',
+      id: id,
       type: _s(m['type']) ?? 'image',
-      url: url,
+      url: url ?? '',
       previewUrl: _s(m['preview_url']),
       width: _i(m['width']),
       height: _i(m['height']),
@@ -272,6 +277,10 @@ class FeedItem {
   /// Реплика клиента, ещё не подтверждённая сервером.
   final bool isLocal;
   SendState sendState;
+
+  /// Локальная реплика держится внизу ленты. Не уходящая сама (ошибка без
+  /// повтора) отпускается и встаёт по времени среди серверных.
+  bool pinned = true;
 
   /// Порядок вставки в ленту, назначает FeedStore.
   int seq = 0;

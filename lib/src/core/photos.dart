@@ -51,7 +51,7 @@ abstract class PhotoPicker {
   Future<List<PickedPhoto>> pick(PhotoSourceKind kind, {required int limit});
 }
 
-/// Причина, по которой фото не принято или не загружено.
+/// Причина, по которой фото или текст не приняты, не загружены или не ушли.
 enum AttachIssue {
   tooLarge,
   badType,
@@ -63,7 +63,17 @@ enum AttachIssue {
   rateLimited,
   network,
   notAvailable,
+
+  /// Сервер временно не принимает фото (хранилище недоступно, 503).
+  unavailable,
   failed,
+
+  /// Фото потеряны (сменился клиент или сервер отклонил вложение): прикрепить
+  /// заново.
+  lost,
+
+  /// Текст длиннее предела.
+  textTooLong,
 }
 
 /// Тип по первым байтам файла, как проверяет сервер: JPEG `FFD8FF`,

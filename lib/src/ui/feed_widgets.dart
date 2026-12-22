@@ -54,12 +54,21 @@ const Set<String> _knownActionTypes = <String>{'deeplink', 'phone', 'url'};
 
 /// Один элемент ленты со всеми своими частями.
 class FeedItemView extends StatelessWidget {
-  const FeedItemView({super.key, required this.item, required this.active});
+  const FeedItemView({
+    super.key,
+    required this.item,
+    required this.active,
+    this.showBanner = true,
+  });
 
   final FeedItem item;
 
   /// Элемент ассистента с активными кнопками быстрого ответа и карточками.
   final bool active;
+
+  /// Рисовать плашку статуса этого элемента (только новейшая и пока идёт
+  /// передача специалисту).
+  final bool showBanner;
 
   @override
   Widget build(BuildContext context) {
@@ -68,7 +77,9 @@ class FeedItemView extends StatelessWidget {
     final children = <Widget>[];
 
     final banner = item.statusBanner;
-    if (banner != null) children.add(StatusBannerView(banner: banner));
+    if (banner != null && showBanner) {
+      children.add(StatusBannerView(banner: banner));
+    }
 
     final msg = item.message;
     if (msg != null && (msg.text.isNotEmpty || item.attachments.isNotEmpty)) {
@@ -200,7 +211,10 @@ class MessageBubble extends StatelessWidget {
                 children: <Widget>[
                   if (msg.text.isNotEmpty)
                     MarkdownText(
-                      text: msg.text,
+                      // Текст ассистента и специалиста сервер экранирует.
+                      text: msg.role == SenderRole.client
+                          ? msg.text
+                          : decodeServerEntities(msg.text),
                       style: t.textStyle.copyWith(color: fg),
                       linkColor: msg.role == SenderRole.client ? fg : c.accent,
                       onLink: (u) => scope.config.links.openTextLink(u),
@@ -239,11 +253,18 @@ class _SendStatus extends StatelessWidget {
         label: '${texts.sendFailed}. ${texts.retry}',
         child: InkWell(
           onTap: () => scope.controller.retrySend(item.clientMessageId!),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-            child: Text(
-              '${texts.sendFailed} · ${texts.retry}',
-              style: style.copyWith(color: c.error),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+              child: Align(
+                alignment: Alignment.centerRight,
+                widthFactor: 1,
+                child: Text(
+                  '${texts.sendFailed} · ${texts.retry}',
+                  style: style.copyWith(color: c.error),
+                ),
+              ),
             ),
           ),
         ),
@@ -394,14 +415,43 @@ class QuickReplyChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scope = ChatScope.of(context);
     final c = scope.colors;
-    return ActionChip(
-      tooltip: reply.label,
-      label: Text(reply.label),
-      labelStyle: scope.config.theme.textStyle.copyWith(color: c.accent),
-      backgroundColor: c.cardBackground,
-      side: BorderSide(color: c.accent),
-      onPressed: () => scope.controller
-          .sendReply(kind: kind, id: reply.id, payload: reply.payload),
+    final t = scope.config.theme;
+    final maxWidth = MediaQuery.sizeOf(context).width - 24;
+    // Длинная подпись переносится, а не обрезается; высота не меньше 48.
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: 48, maxWidth: maxWidth),
+      child: Semantics(
+        button: true,
+        label: reply.label,
+        excludeSemantics: true,
+        onTap: () => scope.controller
+            .sendReply(kind: kind, id: reply.id, payload: reply.payload),
+        child: Material(
+          color: c.cardBackground,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(t.buttonRadius),
+            side: BorderSide(color: c.accent),
+          ),
+          child: InkWell(
+            customBorder: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(t.buttonRadius),
+            ),
+            onTap: () => scope.controller
+                .sendReply(kind: kind, id: reply.id, payload: reply.payload),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Center(
+                widthFactor: 1,
+                child: Text(
+                  reply.label,
+                  softWrap: true,
+                  style: t.textStyle.copyWith(color: c.accent),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -417,32 +467,50 @@ class ActionButton extends StatelessWidget {
     IconData? icon;
     if (action.type == 'phone') icon = Icons.phone_outlined;
     if (action.type == 'url') icon = Icons.open_in_new;
-    return OutlinedButton.icon(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: c.accent,
-        side: BorderSide(color: c.accent),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(scope.config.theme.buttonRadius),
-        ),
+    final style = OutlinedButton.styleFrom(
+      foregroundColor: c.accent,
+      side: BorderSide(color: c.accent),
+      minimumSize: const Size(64, 48),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(scope.config.theme.buttonRadius),
       ),
-      icon: icon == null ? const SizedBox.shrink() : Icon(icon, size: 18),
+    );
+    void go() => scope.config.links.handle(AquaChatLink(
+          type: action.type,
+          target: action.target,
+          params: action.params,
+        ));
+    // Без значка — обычная кнопка, без пустого места слева.
+    if (icon == null) {
+      return OutlinedButton(
+        style: style,
+        onPressed: go,
+        child: Text(action.label),
+      );
+    }
+    return OutlinedButton.icon(
+      style: style,
+      icon: Icon(icon, size: 18),
       label: Text(action.label),
-      onPressed: () => scope.config.links.handle(AquaChatLink(
-        type: action.type,
-        target: action.target,
-        params: action.params,
-      )),
+      onPressed: go,
     );
   }
 }
 
-/// Подпись даты-разделителя.
-String formatDay(DateTime d, AquaChatTexts texts, DateTime now) {
+/// Подпись даты-разделителя. Дата — по языку устройства
+/// (`MaterialLocalizations`), если он передан.
+String formatDay(DateTime d, AquaChatTexts texts, DateTime now,
+    [MaterialLocalizations? loc]) {
   final a = DateTime(d.year, d.month, d.day);
   final b = DateTime(now.year, now.month, now.day);
   final diff = b.difference(a).inDays;
   if (diff == 0) return texts.today;
   if (diff == 1) return texts.yesterday;
+  if (loc != null) {
+    return d.year == now.year
+        ? loc.formatMediumDate(d)
+        : loc.formatShortDate(d);
+  }
   String two(int v) => v.toString().padLeft(2, '0');
   return '${two(d.day)}.${two(d.month)}.${d.year}';
 }

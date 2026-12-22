@@ -222,7 +222,9 @@ class RealtimeChannel {
       } on AquaChatApiException catch (e) {
         if (!_active(gen)) return;
         onError?.call(e);
-        if (e.status == 426 || e.code == 'CHANNEL_KEY_INVALID') {
+        if (e.status == 426 ||
+            e.code == 'CHANNEL_KEY_INVALID' ||
+            isTerminalChannelError(e)) {
           _running = false;
           return;
         }
@@ -329,6 +331,7 @@ class RealtimeChannel {
   /// Возвращает true, если поток завершён событием `session.ended`/`reset`.
   Future<bool> _pollLoop(int gen) async {
     final sw = Stopwatch()..start();
+    var fails = 0;
     while (_active(gen)) {
       Duration wait = pollInterval;
       try {
@@ -354,14 +357,21 @@ class RealtimeChannel {
               ?.call(const RealtimeEvent(null, 'reset', <String, dynamic>{}));
           return true;
         }
+        fails = 0;
       } on AquaChatApiException catch (e) {
         if (!_active(gen)) return false;
         onError?.call(e);
-        if (e.status == 426 || e.code == 'CHANNEL_KEY_INVALID') {
+        if (e.status == 426 ||
+            e.code == 'CHANNEL_KEY_INVALID' ||
+            isTerminalChannelError(e)) {
           _running = false;
           _gen++;
           return false;
         }
+        // Сбой сети или сервера: пауза растёт до предела, а не бьёт каждые 3 с.
+        fails++;
+        final back = _backoff(fails);
+        if (back > wait) wait = back;
         if (e.retryAfter != null) wait = e.retryAfter!;
       }
       if (sw.elapsed >= sseRetryInterval) return false;

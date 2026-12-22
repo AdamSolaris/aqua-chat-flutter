@@ -106,17 +106,19 @@ Map<String, dynamic> openJson({
   int unread = 0,
   Map<String, dynamic>? handoff,
   List<Map<String, dynamic>> start = const [],
+  String? nextCursor,
+  int textMax = 4000,
 }) =>
     <String, dynamic>{
       'mode': mode,
       'guest_id': guestId,
       'merged': merged,
-      'feed': <String, dynamic>{'items': items, 'next_cursor': null},
+      'feed': <String, dynamic>{'items': items, 'next_cursor': nextCursor},
       'last_event_id': lastEventId,
       'unread_count': unread,
       'handoff': handoff,
       'start': <String, dynamic>{'quick_replies': start},
-      'limits': <String, dynamic>{'text_max_length': 4000},
+      'limits': <String, dynamic>{'text_max_length': textMax},
       'token_refresh_hint_s': 300,
     };
 

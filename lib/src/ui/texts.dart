@@ -49,6 +49,11 @@ class AquaChatTexts {
     this.attachNetwork = 'Нет связи. Фото не загружено, повторите позже.',
     this.attachNotAvailable = 'Отправка фото пока недоступна.',
     this.attachFailed = 'Не удалось загрузить фото.',
+    this.attachUnavailable =
+        'Отправка фото временно недоступна. Попробуйте позже.',
+    this.attachLost = 'Фото не отправлено. Прикрепите его заново.',
+    this.textTooLong = 'Сообщение длиннее {count} символов. Сократите текст.',
+    this.loading = 'Загрузка чата',
   });
 
   final String title;
@@ -107,10 +112,18 @@ class AquaChatTexts {
   final String attachNetwork;
   final String attachNotAvailable;
   final String attachFailed;
+  final String attachUnavailable;
+  final String attachLost;
+
+  /// В тексте `{count}` заменяется на предел длины сообщения.
+  final String textTooLong;
+
+  /// Подпись состояния «открываем чат» для чтеца экрана.
+  final String loading;
 
   /// Сообщение об отказе в приёме фото.
   String attachIssueText(AttachIssue issue,
-      {int maxBytes = 10485760, int maxCount = 5}) {
+      {int maxBytes = 10485760, int maxCount = 5, int maxText = 4000}) {
     switch (issue) {
       case AttachIssue.tooLarge:
         return attachTooLarge.replaceAll('{mb}', '${maxBytes ~/ 1048576}');
@@ -132,8 +145,14 @@ class AquaChatTexts {
         return attachNetwork;
       case AttachIssue.notAvailable:
         return attachNotAvailable;
+      case AttachIssue.unavailable:
+        return attachUnavailable;
       case AttachIssue.failed:
         return attachFailed;
+      case AttachIssue.lost:
+        return attachLost;
+      case AttachIssue.textTooLong:
+        return textTooLong.replaceAll('{count}', '$maxText');
     }
   }
 }

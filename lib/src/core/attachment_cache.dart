@@ -57,21 +57,27 @@ class AttachmentCache {
     final running = _inflight[id];
     if (running != null) return running;
     final gen = _generation;
-    Future<ChatAttachment?> run() async {
+    // Запись в `_inflight` ставится до запуска: синхронный сбой `fetch` не
+    // оставит запись, которую некому убрать.
+    final done = Completer<ChatAttachment?>();
+    final future = done.future;
+    _inflight[id] = future;
+
+    Future<void> run() async {
       try {
         final a = await fetch(id);
         if (gen == _generation) _fresh[id] = a;
-        return a;
+        done.complete(a);
       } catch (_) {
-        return null;
+        done.complete(null);
       } finally {
-        _inflight.removeWhere((k, _) => k == id);
+        // Только своя запись: после `clear()` там может лежать уже новая.
+        _inflight.removeWhere((k, v) => k == id && identical(v, future));
       }
     }
 
-    final f = run();
-    _inflight[id] = f;
-    return f;
+    unawaited(run());
+    return future;
   }
 
   /// Забыть всё: свежие ссылки и картинки в кэше изображений Flutter.

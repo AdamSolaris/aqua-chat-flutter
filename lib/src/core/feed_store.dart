@@ -5,6 +5,10 @@ class FeedStore {
   final List<FeedItem> _items = <FeedItem>[];
   int _seq = 0;
 
+  /// Счётчик для старых страниц: идёт вниз, чтобы они стояли раньше всего,
+  /// что уже есть в ленте.
+  int _lowSeq = 0;
+
   /// Элементы от старых к новым.
   List<FeedItem> get items => List<FeedItem>.unmodifiable(_items);
 
@@ -16,16 +20,55 @@ class FeedStore {
   }
 
   static int _compare(FeedItem a, FeedItem b) {
-    if (a.isLocal != b.isLocal) return a.isLocal ? 1 : -1;
-    if (!a.isLocal) {
-      final ea = a.eventId;
-      final eb = b.eventId;
+    final pa = a.isLocal && a.pinned;
+    final pb = b.isLocal && b.pinned;
+    if (pa != pb) return pa ? 1 : -1;
+    if (!pa) {
+      // Серверные и «отпущенные» локальные реплики: по номеру события
+      // (у локальных его нет), затем по времени, затем по порядку вставки.
+      final ea = a.isLocal ? null : a.eventId;
+      final eb = b.isLocal ? null : b.eventId;
       if (ea != null && eb != null && ea != eb) return ea.compareTo(eb);
       final ta = a.message?.createdAt;
       final tb = b.message?.createdAt;
       if (ta != null && tb != null && ta != tb) return ta.compareTo(tb);
     }
     return a.seq.compareTo(b.seq);
+  }
+
+  /// Страница истории: элементы в порядке сервера, от новых к старым
+  /// (у истории `event_id` равен 0, порядок задаёт только он).
+  ///
+  /// [older] — страница старше всего, что уже в ленте (`loadOlder`): она
+  /// получает убывающие номера. Иначе — страница при открытии: номера
+  /// растут от самого старого её элемента к самому новому.
+  bool addPage(List<FeedItem> newestFirst, {required bool older}) {
+    var changed = false;
+    final fresh = <FeedItem>[];
+    for (final item in newestFirst) {
+      final idx = _items.indexWhere((e) => e.id == item.id);
+      if (idx >= 0) {
+        item.seq = _items[idx].seq;
+        _items[idx] = item;
+        changed = true;
+      } else {
+        fresh.add(item);
+      }
+    }
+    if (older) {
+      for (final item in fresh) {
+        item.seq = --_lowSeq;
+        _items.add(item);
+      }
+    } else {
+      for (final item in fresh.reversed) {
+        item.seq = ++_seq;
+        _items.add(item);
+      }
+    }
+    if (fresh.isNotEmpty) changed = true;
+    if (changed) _items.sort(_compare);
+    return changed;
   }
 
   /// Добавляет или заменяет элемент. Возвращает true, если лента изменилась.
@@ -53,6 +96,21 @@ class FeedStore {
     }
     if (changed) _items.sort(_compare);
     return changed;
+  }
+
+  /// Локальная реплика больше не держится внизу ленты (не уйдёт сама):
+  /// встаёт по времени среди серверных. [pinned] `true` возвращает вниз.
+  void setPinned(String clientMessageId, bool pinned) {
+    var changed = false;
+    for (final e in _items) {
+      if (e.isLocal && e.clientMessageId == clientMessageId) {
+        if (e.pinned != pinned) {
+          e.pinned = pinned;
+          changed = true;
+        }
+      }
+    }
+    if (changed) _items.sort(_compare);
   }
 
   void removeLocal(String clientMessageId) {

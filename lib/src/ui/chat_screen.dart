@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/chat_controller.dart';
 import '../core/photos.dart';
@@ -20,6 +21,7 @@ class ChatScreen extends StatefulWidget {
     this.ownsController = false,
     this.onMounted,
     this.onDisposed,
+    this.onVisibilityChanged,
   });
 
   final ChatController controller;
@@ -31,6 +33,10 @@ class ChatScreen extends StatefulWidget {
   final VoidCallback? onMounted;
   final VoidCallback? onDisposed;
 
+  /// Экран стал виден или перестал быть видимым: маршрут не закрыт другим и
+  /// вкладка не скрыта (`TickerMode`).
+  final ValueChanged<bool>? onVisibilityChanged;
+
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
@@ -41,6 +47,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _newBelow = false;
   int _lastCount = 0;
   bool _started = false;
+  bool _visible = false;
 
   ChatController get _c => widget.controller;
 
@@ -78,7 +85,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (!_scroll.hasClients) return;
     final p = _scroll.position;
     if (p.pixels >= p.maxScrollExtent - 200) unawaited(_c.loadOlder());
-    if (p.pixels <= 80 && _newBelow) setState(() => _newBelow = false);
+    if (p.pixels <= 80) {
+      if (_newBelow) setState(() => _newBelow = false);
+      _markReadIfAtBottom();
+    }
+  }
+
+  /// Отметить прочитанным можно, только когда экран виден и лента у самого
+  /// низа (до 80 px): иначе новые сообщения никто не видел.
+  void _markReadIfAtBottom() {
+    if (!mounted || !_visible) return;
+    if (_scroll.hasClients && _scroll.offset > 80) return;
+    _c.noteLastVisible();
   }
 
   void _onController() {
@@ -110,15 +128,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final cfg = widget.config;
     final colors =
         cfg.theme.colorsFor(MediaQuery.platformBrightnessOf(context));
+    final visible = (ModalRoute.of(context)?.isCurrent ?? true) &&
+        TickerMode.valuesOf(context).enabled;
+    if (visible != _visible) {
+      _visible = visible;
+      widget.onVisibilityChanged?.call(visible);
+      if (visible) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _markReadIfAtBottom();
+        });
+      }
+    }
     final body = ChatScope(
       controller: _c,
       config: cfg,
       colors: colors,
       child: Builder(builder: (ctx) => _buildBody(ctx, colors)),
     );
-    final content = Material(color: colors.background, child: body);
-    if (!widget.showAppBar) return content;
+    if (!widget.showAppBar) {
+      // Чат во вкладке: поле ввода не прячется под клавиатурой и индикатором
+      // «домой». Внутри Scaffold клавиатуру учитывает он сам (отступ нулевой).
+      return Material(
+        color: colors.background,
+        child: Padding(
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          child: SafeArea(child: body),
+        ),
+      );
+    }
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       backgroundColor: colors.background,
       appBar: AppBar(
         backgroundColor: colors.background,
@@ -138,7 +178,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget _buildBody(BuildContext context, AquaChatColors colors) {
     switch (_c.phase) {
       case ChatPhase.loading:
-        return const Center(child: CircularProgressIndicator());
+      case ChatPhase.closed:
+        return const _Skeleton();
       case ChatPhase.unavailable:
         return _Unavailable(controller: _c);
       case ChatPhase.updateRequired:
@@ -149,19 +190,69 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildChat(BuildContext context, AquaChatColors colors) {
-    final cfg = widget.config;
     final items = _c.store.items;
     final active = _c.store.activeInteractive;
     final reversed = items.reversed.toList();
     final now = DateTime.now();
+    final loc = MaterialLocalizations.of(context);
+    final handoffActive = _c.handoff?.isActive ?? false;
 
+    // Кнопки старта — только в пустой ленте или после ответа ассистента, пока
+    // вопрос не у специалиста.
+    final lastAssistant = items.isNotEmpty &&
+        items.last.message?.role == SenderRole.assistant &&
+        // У ответа свои кнопки или карточки: общие кнопки старта не нужны.
+        (active == null ||
+            (active.quickReplies.isEmpty && active.cards.isEmpty));
     final showStart = !_c.typing &&
         _c.startReplies.isNotEmpty &&
-        active == null &&
-        (items.isEmpty || !items.last.isClient);
+        !handoffActive &&
+        (items.isEmpty || lastAssistant);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _c.noteLastVisible());
+    // Плашка статуса: только новейшая, пока идёт передача специалисту и пока
+    // она на последнем серверном элементе; иначе о передаче говорит полоса.
+    String? bannerId;
+    for (final it in reversed) {
+      if (it.statusBanner != null) {
+        bannerId = it.id;
+        break;
+      }
+    }
+    String? lastServerId;
+    for (final it in reversed) {
+      if (!it.isLocal) {
+        lastServerId = it.id;
+        break;
+      }
+    }
+    final bannerShown =
+        handoffActive && bannerId != null && bannerId == lastServerId;
 
+    WidgetsBinding.instance.addPostFrameCallback((_) => _markReadIfAtBottom());
+
+    return LayoutBuilder(builder: (context, box) {
+      final startCap = box.maxHeight.isFinite ? box.maxHeight * 0.3 : 160.0;
+      final bottomCap = box.maxHeight.isFinite ? box.maxHeight * 0.7 : 480.0;
+      return _chatColumn(context, colors, items, reversed, active, now, loc,
+          showStart, bannerShown ? bannerId : null, startCap, bottomCap);
+    });
+  }
+
+  Widget _chatColumn(
+    BuildContext context,
+    AquaChatColors colors,
+    List<FeedItem> items,
+    List<FeedItem> reversed,
+    FeedItem? active,
+    DateTime now,
+    MaterialLocalizations loc,
+    bool showStart,
+    String? bannerId,
+    double startCap,
+    double bottomCap,
+  ) {
+    final cfg = widget.config;
+    final handoffActive = _c.handoff?.isActive ?? false;
     return Column(
       children: <Widget>[
         Expanded(
@@ -178,10 +269,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     if (i == 0)
                       return _Footer(controller: _c, empty: items.isEmpty);
                     if (i > reversed.length) {
-                      return const Padding(
-                        padding: EdgeInsets.all(12),
+                      return Padding(
+                        padding: const EdgeInsets.all(12),
                         child: Center(
-                            child: CircularProgressIndicator(strokeWidth: 2)),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: colors.accent),
+                        ),
                       );
                     }
                     final item = reversed[i - 1];
@@ -200,13 +293,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Text(
-                              formatDay(day, cfg.texts, now),
+                              formatDay(day, cfg.texts, now, loc),
                               style: cfg.theme.smallTextStyle
                                   .copyWith(color: colors.secondaryText),
                             ),
                           ),
                         FeedItemView(
-                            item: item, active: identical(item, active)),
+                          item: item,
+                          active: identical(item, active),
+                          showBanner: item.id == bannerId,
+                        ),
                       ],
                     );
                   },
@@ -219,8 +315,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   right: 0,
                   child: Center(
                     child: ActionChip(
-                      avatar: const Icon(Icons.arrow_downward, size: 16),
+                      avatar: Icon(Icons.arrow_downward,
+                          size: 16, color: colors.accent),
                       label: Text(cfg.texts.newMessages),
+                      labelStyle: cfg.theme.smallTextStyle
+                          .copyWith(color: colors.accent),
+                      backgroundColor: colors.cardBackground,
+                      side: BorderSide(color: colors.accent),
                       onPressed: _scrollToEnd,
                     ),
                   ),
@@ -228,27 +329,48 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ],
           ),
         ),
-        if (_c.handoff != null && _c.handoff!.isActive)
-          _HandoffBar(handoff: _c.handoff!),
-        if (showStart)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: <Widget>[
-                  for (final q in _c.startReplies) QuickReplyChip(reply: q),
-                ],
-              ),
+        // Нижняя часть (полоса, кнопки старта, поле ввода) занимает не больше
+        // 70% высоты и при нехватке места прокручивается: лента не пропадает,
+        // а поле ввода не уходит за экран при крупном шрифте и клавиатуре.
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: bottomCap),
+          child: SingleChildScrollView(
+            reverse: true,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (handoffActive && bannerId == null)
+                  _HandoffBar(handoff: _c.handoff!),
+                if (showStart)
+                  // Длинный список сам прокручивается, а не вытесняет остальное.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: startCap),
+                    child: SingleChildScrollView(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: <Widget>[
+                              for (final q in _c.startReplies)
+                                QuickReplyChip(reply: q),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                _InputBar(
+                  controller: _input,
+                  chat: _c,
+                  maxLength: _c.limits.textMaxLength,
+                  onSend: _submit,
+                ),
+              ],
             ),
           ),
-        _InputBar(
-          controller: _input,
-          chat: _c,
-          maxLength: _c.limits.textMaxLength,
-          onSend: _submit,
         ),
       ],
     );
@@ -294,16 +416,17 @@ class _HandoffBar extends StatelessWidget {
   const _HandoffBar({required this.handoff});
   final HandoffState handoff;
 
-  String _time(String iso) {
+  String _time(BuildContext context, String iso) {
     final d = DateTime.tryParse(iso);
     if (d == null) return iso;
     final l = d.toLocal();
-    String two(int v) => v.toString().padLeft(2, '0');
+    final loc = MaterialLocalizations.of(context);
     final now = DateTime.now();
     final sameDay =
         l.year == now.year && l.month == now.month && l.day == now.day;
-    final hm = '${two(l.hour)}:${two(l.minute)}';
-    return sameDay ? hm : '${two(l.day)}.${two(l.month)} $hm';
+    final hm = loc.formatTimeOfDay(TimeOfDay.fromDateTime(l),
+        alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
+    return sameDay ? hm : '${loc.formatShortDate(l)} $hm';
   }
 
   @override
@@ -313,7 +436,7 @@ class _HandoffBar extends StatelessWidget {
     final c = scope.colors;
     final opens = handoff.opensAt;
     final text = (handoff.afterHours && opens != null)
-        ? texts.handoffAfterHours.replaceAll('{time}', _time(opens))
+        ? texts.handoffAfterHours.replaceAll('{time}', _time(context, opens))
         : texts.handoffWaiting;
     return Container(
       width: double.infinity,
@@ -322,6 +445,28 @@ class _HandoffBar extends StatelessWidget {
       child: Text(text,
           style:
               scope.config.theme.smallTextStyle.copyWith(color: c.bannerText)),
+    );
+  }
+}
+
+/// Не даёт ввести больше [max] символов. Считает кодовые точки, как сервер,
+/// а не единицы UTF-16 и не графемы.
+class _RunesLimit extends TextInputFormatter {
+  const _RunesLimit(this.max);
+  final int max;
+
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    if (newValue.text.runes.length <= max) return newValue;
+    final cut = String.fromCharCodes(newValue.text.runes.take(max));
+    final end =
+        newValue.selection.end < 0 || newValue.selection.end > cut.length
+            ? cut.length
+            : newValue.selection.end;
+    return TextEditingValue(
+      text: cut,
+      selection: TextSelection.collapsed(offset: end),
     );
   }
 }
@@ -340,19 +485,26 @@ class _InputBar extends StatelessWidget {
   final VoidCallback onSend;
 
   Future<void> _chooseSource(BuildContext context) async {
-    final texts = ChatScope.of(context).config.texts;
+    final scope = ChatScope.of(context);
+    final texts = scope.config.texts;
+    final c = scope.colors;
     final kind = await showModalBottomSheet<PhotoSourceKind>(
       context: context,
+      backgroundColor: c.cardBackground,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             ListTile(
+              iconColor: c.secondaryText,
+              textColor: c.assistantText,
               leading: const Icon(Icons.photo_camera_outlined),
               title: Text(texts.attachCamera),
               onTap: () => Navigator.of(ctx).pop(PhotoSourceKind.camera),
             ),
             ListTile(
+              iconColor: c.secondaryText,
+              textColor: c.assistantText,
               leading: const Icon(Icons.photo_library_outlined),
               title: Text(texts.attachGallery),
               onTap: () => Navigator.of(ctx).pop(PhotoSourceKind.gallery),
@@ -388,6 +540,7 @@ class _InputBar extends StatelessWidget {
                       issue,
                       maxBytes: chat.limits.attachmentMaxBytes,
                       maxCount: chat.maxAttachments,
+                      maxText: maxLength,
                     ),
                     style: t.smallTextStyle.copyWith(color: c.error),
                   ),
@@ -408,35 +561,64 @@ class _InputBar extends StatelessWidget {
                     onPressed: () => _chooseSource(context),
                   ),
                 Expanded(
-                  child: TextField(
-                    controller: controller,
-                    minLines: 1,
-                    maxLines: 5,
-                    maxLength: maxLength,
-                    keyboardType: TextInputType.multiline,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: t.textStyle.copyWith(color: c.assistantText),
-                    buildCounter: (context,
-                            {required currentLength,
-                            required isFocused,
-                            maxLength}) =>
-                        null,
-                    decoration: InputDecoration(
-                      hintText: texts.inputHint,
-                      hintStyle: t.textStyle.copyWith(color: c.secondaryText),
-                      filled: true,
-                      fillColor: c.inputBackground,
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(t.inputRadius),
-                        borderSide: BorderSide(color: c.divider),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      TextField(
+                        controller: controller,
+                        minLines: 1,
+                        maxLines: 5,
+                        inputFormatters: <TextInputFormatter>[
+                          _RunesLimit(maxLength),
+                        ],
+                        keyboardType: TextInputType.multiline,
+                        textCapitalization: TextCapitalization.sentences,
+                        style: t.textStyle.copyWith(color: c.assistantText),
+                        decoration: InputDecoration(
+                          hintText: texts.inputHint,
+                          hintStyle:
+                              t.textStyle.copyWith(color: c.secondaryText),
+                          filled: true,
+                          fillColor: c.inputBackground,
+                          constraints: const BoxConstraints(minHeight: 48),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(t.inputRadius),
+                            borderSide: BorderSide(color: c.divider),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(t.inputRadius),
+                            borderSide: BorderSide(color: c.divider),
+                          ),
+                        ),
                       ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(t.inputRadius),
-                        borderSide: BorderSide(color: c.divider),
+                      // Счётчик появляется у предела, а не мешает всё время.
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: controller,
+                        builder: (context, value, _) {
+                          final n = value.text.runes.length;
+                          if (n < maxLength * 0.9) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 2, 14, 0),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                '$n / $maxLength',
+                                textAlign: TextAlign.end,
+                                style: t.smallTextStyle.copyWith(
+                                    color: n >= maxLength
+                                        ? c.error
+                                        : c.secondaryText),
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                    ),
+                    ],
                   ),
                 ),
                 ValueListenableBuilder<TextEditingValue>(
@@ -462,6 +644,81 @@ class _InputBar extends StatelessWidget {
   }
 }
 
+/// Заготовка вместо вращающегося индикатора, пока чат открывается.
+class _Skeleton extends StatelessWidget {
+  const _Skeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = ChatScope.of(context);
+    final c = scope.colors;
+    final r = scope.config.theme.bubbleRadius;
+    const rows = <(double, double, bool)>[
+      (0.6, 44, true),
+      (0.4, 36, false),
+      (0.75, 72, true),
+      (0.5, 40, false),
+      (0.65, 56, true),
+    ];
+    return Semantics(
+      label: scope.config.texts.loading,
+      liveRegion: true,
+      child: ExcludeSemantics(
+        child: ListView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: <Widget>[
+            for (final (f, h, left) in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: FractionallySizedBox(
+                  widthFactor: f,
+                  alignment:
+                      left ? Alignment.centerLeft : Alignment.centerRight,
+                  child: Container(
+                    height: h,
+                    decoration: BoxDecoration(
+                      color: c.divider,
+                      borderRadius: BorderRadius.circular(r),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Состояние «на весь экран» (недоступен, нужно обновить): центрируется, а при
+/// крупном шрифте или в альбомной ориентации прокручивается, не переполняя экран.
+class _CenteredScroll extends StatelessWidget {
+  const _CenteredScroll({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              minHeight: box.maxHeight.isFinite ? box.maxHeight : 0),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: children,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Unavailable extends StatelessWidget {
   const _Unavailable({required this.controller});
   final ChatController controller;
@@ -472,36 +729,35 @@ class _Unavailable extends StatelessWidget {
     final texts = scope.config.texts;
     final t = scope.config.theme;
     final c = scope.colors;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.cloud_off_outlined, size: 40, color: c.secondaryText),
-            const SizedBox(height: 12),
-            Text(texts.unavailableTitle,
-                textAlign: TextAlign.center,
-                style: t.textStyle.copyWith(
-                    color: c.assistantText, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            Text(texts.unavailableBody,
-                textAlign: TextAlign.center,
-                style: t.textStyle.copyWith(color: c.secondaryText)),
-            if (texts.supportContacts.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 10),
-              SelectableText(texts.supportContacts,
-                  textAlign: TextAlign.center,
-                  style: t.textStyle.copyWith(color: c.assistantText)),
-            ],
-            const SizedBox(height: 16),
-            OutlinedButton(
-              onPressed: controller.retryNow,
-              child: Text(texts.retry),
-            ),
-          ],
+    return _CenteredScroll(
+      children: <Widget>[
+        Icon(Icons.cloud_off_outlined, size: 40, color: c.secondaryText),
+        const SizedBox(height: 12),
+        Text(texts.unavailableTitle,
+            textAlign: TextAlign.center,
+            style: t.textStyle
+                .copyWith(color: c.assistantText, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Text(texts.unavailableBody,
+            textAlign: TextAlign.center,
+            style: t.textStyle.copyWith(color: c.secondaryText)),
+        if (texts.supportContacts.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          SelectableText(texts.supportContacts,
+              textAlign: TextAlign.center,
+              style: t.textStyle.copyWith(color: c.assistantText)),
+        ],
+        const SizedBox(height: 16),
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: c.accent,
+            side: BorderSide(color: c.accent),
+            minimumSize: const Size(64, 48),
+          ),
+          onPressed: controller.retryNow,
+          child: Text(texts.retry),
         ),
-      ),
+      ],
     );
   }
 }
@@ -516,35 +772,33 @@ class _UpdateRequired extends StatelessWidget {
     final texts = scope.config.texts;
     final t = scope.config.theme;
     final c = scope.colors;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.system_update_outlined,
-                size: 40, color: c.secondaryText),
-            const SizedBox(height: 12),
-            Text(texts.updateTitle,
-                textAlign: TextAlign.center,
-                style: t.textStyle.copyWith(
-                    color: c.assistantText, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            Text(texts.updateBody,
-                textAlign: TextAlign.center,
-                style: t.textStyle.copyWith(color: c.secondaryText)),
-            if (scope.config.links.canDeeplink) ...<Widget>[
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => scope.config.links.handle(
-                  const AquaChatLink(type: 'deeplink', target: 'app_update'),
-                ),
-                child: Text(texts.updateButton),
-              ),
-            ],
-          ],
-        ),
-      ),
+    return _CenteredScroll(
+      children: <Widget>[
+        Icon(Icons.system_update_outlined, size: 40, color: c.secondaryText),
+        const SizedBox(height: 12),
+        Text(texts.updateTitle,
+            textAlign: TextAlign.center,
+            style: t.textStyle
+                .copyWith(color: c.assistantText, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Text(texts.updateBody,
+            textAlign: TextAlign.center,
+            style: t.textStyle.copyWith(color: c.secondaryText)),
+        if (scope.config.links.canDeeplink) ...<Widget>[
+          const SizedBox(height: 16),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: c.accent,
+              foregroundColor: c.onAccent,
+              minimumSize: const Size(64, 48),
+            ),
+            onPressed: () => scope.config.links.handle(
+              const AquaChatLink(type: 'deeplink', target: 'app_update'),
+            ),
+            child: Text(texts.updateButton),
+          ),
+        ],
+      ],
     );
   }
 }

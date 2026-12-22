@@ -7,6 +7,7 @@ import 'texts.dart';
 
 /// Картинка вложения. Если ссылка истекла и картинка не загрузилась, один раз
 /// запрашивает свежие ссылки (`GET /attachments/{id}`) и повторяет загрузку.
+/// Вложение без ссылки (пришёл только `id`) запрашивается сразу.
 class AttachmentImage extends StatefulWidget {
   const AttachmentImage({
     super.key,
@@ -15,6 +16,8 @@ class AttachmentImage extends StatefulWidget {
     this.width,
     this.height,
     this.fit = BoxFit.cover,
+    this.cacheWidth,
+    this.previewAsPlaceholder = false,
   });
 
   final ChatAttachment attachment;
@@ -25,6 +28,13 @@ class AttachmentImage extends StatefulWidget {
   final double? height;
   final BoxFit fit;
 
+  /// Ширина декодирования в пикселях: большое фото не разворачивается в
+  /// память целиком.
+  final int? cacheWidth;
+
+  /// Пока грузится оригинал, показывать миниатюру (просмотр).
+  final bool previewAsPlaceholder;
+
   @override
   State<AttachmentImage> createState() => _AttachmentImageState();
 }
@@ -32,9 +42,21 @@ class AttachmentImage extends StatefulWidget {
 class _AttachmentImageState extends State<AttachmentImage> {
   bool _refreshStarted = false;
   bool _failed = false;
+  bool _fetchStarted = false;
 
   String _url(ChatAttachment a) =>
       widget.preview ? (a.previewUrl ?? a.url) : a.url;
+
+  @override
+  void didUpdateWidget(AttachmentImage old) {
+    super.didUpdateWidget(old);
+    if (old.attachment.id != widget.attachment.id ||
+        old.preview != widget.preview) {
+      _refreshStarted = false;
+      _failed = false;
+      _fetchStarted = false;
+    }
+  }
 
   void _onError(ChatScope scope, String url) {
     if (_refreshStarted) {
@@ -47,6 +69,12 @@ class _AttachmentImageState extends State<AttachmentImage> {
       return;
     }
     _refreshStarted = true;
+    _refresh(scope, url);
+  }
+
+  /// Один запрос свежих ссылок; [failedUrl] — ссылка, которая не открылась
+  /// (пустая, если ссылки не было вовсе).
+  void _refresh(ChatScope scope, String failedUrl) {
     final id = widget.attachment.id;
     final c = scope.controller;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -58,11 +86,15 @@ class _AttachmentImageState extends State<AttachmentImage> {
       final fresh = await c.attachmentCache.refresh(
         id,
         c.api.attachment,
-        failedUrl: url,
+        failedUrl: failedUrl,
         preview: widget.preview,
       );
       if (!mounted) return;
-      setState(() => _failed = fresh == null || _url(fresh) == url);
+      final now = _url(c.attachmentCache.current(widget.attachment));
+      setState(() => _failed = fresh == null ||
+          _url(fresh) == failedUrl ||
+          now.isEmpty ||
+          now == failedUrl);
     });
   }
 
@@ -70,28 +102,67 @@ class _AttachmentImageState extends State<AttachmentImage> {
   Widget build(BuildContext context) {
     final scope = ChatScope.of(context);
     final cache = scope.controller.attachmentCache;
+    final colors = scope.colors;
     final w = widget.width;
     final h = widget.height;
     Widget box(Widget child) => SizedBox(width: w, height: h, child: child);
+    Widget loading() => box(ColoredBox(
+          color: colors.inputBackground,
+          child: Center(
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: colors.accent),
+            ),
+          ),
+        ));
     if (_failed) {
       return box(Center(
-        child: Icon(Icons.broken_image_outlined,
-            color: scope.colors.secondaryText),
+        child: Icon(Icons.broken_image_outlined, color: colors.secondaryText),
       ));
     }
-    final url = _url(cache.current(widget.attachment));
+    final cur = cache.current(widget.attachment);
+    final url = _url(cur);
+    if (url.isEmpty) {
+      // Пришёл только `id`: ссылки берём сразу, без ожидания ошибки загрузки.
+      if (!_fetchStarted) {
+        _fetchStarted = true;
+        _refresh(scope, '');
+      }
+      return loading();
+    }
+    final base = cache.provider(url);
+    final image = ResizeImage.resizeIfNeeded(widget.cacheWidth, null, base);
+    final previewUrl = cur.previewUrl;
+    final placeholderUrl = (widget.previewAsPlaceholder &&
+            previewUrl != null &&
+            previewUrl.isNotEmpty &&
+            previewUrl != url)
+        ? previewUrl
+        : null;
     return Image(
-      image: cache.provider(url),
+      image: image,
       width: w,
       height: h,
       fit: widget.fit,
+      frameBuilder: (ctx, child, frame, sync) {
+        if (sync || frame != null) return child;
+        if (placeholderUrl != null) {
+          return Image(
+            image: ResizeImage.resizeIfNeeded(
+                widget.cacheWidth, null, cache.provider(placeholderUrl)),
+            width: w,
+            height: h,
+            fit: widget.fit,
+            errorBuilder: (_, __, ___) => loading(),
+          );
+        }
+        return box(ColoredBox(color: colors.inputBackground));
+      },
       errorBuilder: (ctx, _, __) {
         _onError(scope, url);
-        return box(const Center(
-            child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2))));
+        return loading();
       },
     );
   }
@@ -107,6 +178,7 @@ class AttachmentsView extends StatelessWidget {
     final scope = ChatScope.of(context);
     final texts = scope.config.texts;
     final shown = attachments.take(5).toList();
+    final px = (96 * MediaQuery.devicePixelRatioOf(context)).round();
     return Wrap(
       spacing: 6,
       runSpacing: 6,
@@ -126,6 +198,7 @@ class AttachmentsView extends StatelessWidget {
                   attachment: shown[i],
                   width: 96,
                   height: 96,
+                  cacheWidth: px,
                 ),
               ),
             ),
@@ -175,13 +248,15 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final texts = ChatScope.of(context).config.texts;
+    final scope = ChatScope.of(context);
+    final texts = scope.config.texts;
+    final colors = scope.colors;
     final total = widget.attachments.length;
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: colors.background,
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        backgroundColor: colors.background,
+        foregroundColor: colors.assistantText,
         title: total > 1 ? Text(_pageLabel(texts, total)) : null,
         leading: IconButton(
           tooltip: texts.attachmentClose,
@@ -238,6 +313,10 @@ class _ZoomablePageState extends State<_ZoomablePage> {
 
   @override
   Widget build(BuildContext context) {
+    // Декодируем не больше ширины экрана в пикселях, а не весь оригинал.
+    final px = (MediaQuery.sizeOf(context).width *
+            MediaQuery.devicePixelRatioOf(context))
+        .round();
     return InteractiveViewer(
       transformationController: _t,
       minScale: 1,
@@ -248,6 +327,8 @@ class _ZoomablePageState extends State<_ZoomablePage> {
           attachment: widget.attachment,
           preview: false,
           fit: BoxFit.contain,
+          cacheWidth: px,
+          previewAsPlaceholder: true,
         ),
       ),
     );
@@ -259,14 +340,17 @@ class PendingPhotosStrip extends StatelessWidget {
   const PendingPhotosStrip({super.key, required this.controller});
   final ChatController controller;
 
+  static const double tile = 72;
+
   @override
   Widget build(BuildContext context) {
     final scope = ChatScope.of(context);
     final texts = scope.config.texts;
     final c = scope.colors;
     final items = controller.pending;
+    final px = (tile * MediaQuery.devicePixelRatioOf(context)).round();
     return SizedBox(
-      height: 76,
+      height: tile + 12,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -278,10 +362,9 @@ class PendingPhotosStrip extends StatelessWidget {
           final failed = p.state == PendingState.failed;
           return SizedBox(
             key: ValueKey<String>('pending:${p.id}'),
-            width: 64,
-            height: 64,
+            width: tile,
+            height: tile,
             child: Stack(
-              clipBehavior: Clip.none,
               children: <Widget>[
                 Positioned.fill(
                   child: ClipRRect(
@@ -292,7 +375,7 @@ class PendingPhotosStrip extends StatelessWidget {
                         Image.memory(
                           p.preview,
                           fit: BoxFit.cover,
-                          cacheWidth: 192,
+                          cacheWidth: px,
                           gaplessPlayback: true,
                           errorBuilder: (_, __, ___) => ColoredBox(
                             color: c.inputBackground,
@@ -302,17 +385,22 @@ class PendingPhotosStrip extends StatelessWidget {
                         ),
                         if (uploading)
                           ColoredBox(
-                            color: Colors.black38,
+                            color: c.background.withAlpha(150),
                             child: Center(
                               child: Semantics(
                                 label: texts.attachUploading,
-                                child: SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 3,
-                                    value: p.progress > 0 ? p.progress : null,
-                                    color: Colors.white,
+                                // Прогресс перерисовывает только эту
+                                // миниатюру, не весь экран.
+                                child: ValueListenableBuilder<double>(
+                                  valueListenable: p.progressNotifier,
+                                  builder: (_, v, __) => SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 3,
+                                      value: v > 0 ? v : null,
+                                      color: c.accent,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -320,12 +408,14 @@ class PendingPhotosStrip extends StatelessWidget {
                           ),
                         if (failed)
                           ColoredBox(
-                            color: Colors.black54,
-                            child: Center(
-                              child: IconButton(
-                                tooltip: texts.attachRetry,
-                                icon: Icon(Icons.refresh, color: c.error),
-                                onPressed: () => controller.retryUpload(p.id),
+                            color: c.background.withAlpha(190),
+                            child: Tooltip(
+                              message: texts.attachRetry,
+                              child: InkWell(
+                                onTap: () => controller.retryUpload(p.id),
+                                child: Center(
+                                  child: Icon(Icons.refresh, color: c.error),
+                                ),
                               ),
                             ),
                           ),
@@ -333,21 +423,30 @@ class PendingPhotosStrip extends StatelessWidget {
                     ),
                   ),
                 ),
+                // Кнопка 48 × 48 целиком внутри миниатюры.
                 Positioned(
-                  top: -8,
-                  right: -8,
+                  top: 0,
+                  right: 0,
+                  width: 48,
+                  height: 48,
                   child: IconButton(
                     tooltip:
                         uploading ? texts.attachCancel : texts.attachRemove,
-                    iconSize: 16,
                     padding: EdgeInsets.zero,
+                    alignment: Alignment.topRight,
                     constraints:
-                        const BoxConstraints(minWidth: 28, minHeight: 28),
-                    style: IconButton.styleFrom(
-                      backgroundColor: c.background,
-                      foregroundColor: c.assistantText,
+                        const BoxConstraints.tightFor(width: 48, height: 48),
+                    icon: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: c.background,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child:
+                            Icon(Icons.close, size: 14, color: c.assistantText),
+                      ),
                     ),
-                    icon: const Icon(Icons.close),
                     onPressed: () => controller.removePending(p.id),
                   ),
                 ),

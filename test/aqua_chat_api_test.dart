@@ -83,6 +83,26 @@ void main() {
       expect(AquaChat.handlePushTap(<String, dynamic>{'no': '1'}), isFalse);
     });
 
+    test('холодный старт: push в первые 5 с после startUp считается нажатием',
+        () async {
+      final clock = FakeClock(DateTime(2026, 12, 22, 12));
+      await AquaChat.startUp(
+        channelKey: 'ck_test',
+        serverUrl: Uri.parse('https://chat.example.test'),
+        tokenProvider: () async => null,
+        httpClient: MockClient((r) async => http.Response('{}', 200)),
+        clock: clock,
+      );
+      // Первый кадр уже показан, приложение на переднем плане.
+      AquaChat.debugFirstFrameRasterized = true;
+      expect(AquaChat.debugLooksLikeTap(), isTrue);
+      clock.advance(const Duration(seconds: 4));
+      expect(AquaChat.debugLooksLikeTap(), isTrue);
+      clock.advance(const Duration(seconds: 2));
+      expect(AquaChat.debugLooksLikeTap(), isFalse,
+          reason: 'через 6 с это обычное уведомление на переднем плане');
+    });
+
     test('setPushToken только запоминает токен', () async {
       final calls = <String>[];
       await start(MockClient((r) async {

@@ -100,6 +100,25 @@ void main() {
       c.dispose();
     });
 
+    test('merged:false: тот же guest_id больше не отправляется', () async {
+      final h = Harness(
+        tokenProvider: () async => jwt(),
+        handler: (req) => jsonRes(openJson(merged: false)),
+      );
+      await h.storage.write(kGuestIdKey, 'g_old');
+      await h.guest.load();
+      final c = makeController(h);
+      await c.open();
+      await c.open(silent: true);
+      expect(h.requests[0].json['merge_guest_id'], 'g_old');
+      expect(h.requests[1].json['merge_guest_id'], isNull);
+      // Новый гостевой id снова может быть присоединён.
+      await h.guest.set('g_other');
+      await c.open(silent: true);
+      expect(h.requests[2].json['merge_guest_id'], 'g_other');
+      c.dispose();
+    });
+
     test('GUEST_INVALID: сброс и новый гостевой open', () async {
       var n = 0;
       final h = Harness(handler: (req) {
@@ -399,23 +418,26 @@ void main() {
       expect(s.items.last.message!.text, 'новый');
     });
 
-    test('500 элементов постранично: каждый ровно один раз, порядок верный',
-        () {
+    test(
+        '500 элементов постранично (event_id 0, одно время): '
+        'каждый ровно один раз, порядок верный', () {
       final s = FeedStore();
+      final at = DateTime.utc(2026, 12, 21, 10).toIso8601String();
+      // Сервер отдаёт страницы от новых к старым, у истории event_id равен 0.
       for (var page = 9; page >= 0; page--) {
         final items = <FeedItem>[
           for (var i = 49; i >= 0; i--)
             FeedItem.fromJson(
-                feedItemJson('m:${page * 50 + i}', eventId: page * 50 + i))!,
+                feedItemJson('m:${page * 50 + i}', eventId: 0, createdAt: at))!,
         ];
-        s.addAll(items);
-        if (page == 5)
-          s.upsert(FeedItem.fromJson(feedItemJson('m:260', eventId: 260))!);
+        s.addPage(items, older: page != 9);
       }
-      expect(s.length, 500);
+      s.upsert(FeedItem.fromJson(feedItemJson('live', eventId: 600))!);
+      expect(s.length, 501);
       for (var i = 0; i < 500; i++) {
-        expect(s.items[i].eventId, i);
+        expect(s.items[i].id, 'm:$i');
       }
+      expect(s.items.last.id, 'live');
     });
   });
 }
