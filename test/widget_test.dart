@@ -291,7 +291,8 @@ void main() {
     c.dispose();
   });
 
-  testWidgets('поле ввода: отправка по кнопке, кнопка «Прикрепить» скрыта',
+  testWidgets(
+      'поле ввода: отправка по кнопке, без источника фото «Прикрепить» скрыта',
       (tester) async {
     final s = await pumpChat(
         tester, <Map<String, dynamic>>[feedItemJson('a:1', eventId: 1)]);

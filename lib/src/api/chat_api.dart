@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import '../core/basics.dart';
+import '../core/photos.dart';
 import '../models.dart';
 import 'transport.dart';
 
@@ -49,12 +53,13 @@ class ChatApi {
     required String clientMessageId,
     required String text,
     Map<String, String>? replyTo,
+    List<String> attachmentIds = const <String>[],
   }) async {
     final r = await transport.send('POST', '/messages', body: <String, dynamic>{
       'client_message_id': clientMessageId,
       'text': text,
       'reply_to': replyTo,
-      'attachment_ids': const <String>[],
+      'attachment_ids': attachmentIds,
     });
     return FeedItem.fromJson(r['item']);
   }
@@ -70,5 +75,41 @@ class ChatApi {
     final r = await transport.send('GET', '/unread');
     final v = r['unread_count'];
     return v is num ? v.toInt() : null;
+  }
+
+  /// Загрузка одного фото. Файл уже проверен на тип и размер.
+  Future<ChatAttachment> uploadAttachment({
+    required Uint8List bytes,
+    required String mime,
+    void Function(int sent, int total)? onProgress,
+    UploadCancelToken? cancel,
+  }) async {
+    final ext = mime == 'image/png'
+        ? 'png'
+        : mime == 'image/heic'
+            ? 'heic'
+            : 'jpg';
+    final r = await transport.upload(
+      '/attachments',
+      bytes: bytes,
+      contentType: mime,
+      filename: 'photo.$ext',
+      onProgress: onProgress,
+      cancel: cancel,
+    );
+    return _attachment(r);
+  }
+
+  /// Вложение со свежими подписанными ссылками.
+  Future<ChatAttachment> attachment(String id) async {
+    final r =
+        await transport.send('GET', '/attachments/${Uri.encodeComponent(id)}');
+    return _attachment(r);
+  }
+
+  ChatAttachment _attachment(Map<String, dynamic> r) {
+    final a = ChatAttachment.fromEnvelope(r);
+    if (a == null) throw const AquaChatApiException('BAD_RESPONSE', 0);
+    return a;
   }
 }

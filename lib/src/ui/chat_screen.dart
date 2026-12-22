@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/chat_controller.dart';
+import '../core/photos.dart';
 import '../models.dart';
 import '../public_types.dart';
+import 'attachment_widgets.dart';
 import 'feed_widgets.dart';
 import 'theme.dart';
 
@@ -98,9 +100,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _submit() {
-    final text = _input.text;
-    if (text.trim().isEmpty) return;
-    _c.sendText(text);
+    if (!_c.submit(_input.text)) return;
     _input.clear();
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
@@ -246,6 +246,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         _InputBar(
           controller: _input,
+          chat: _c,
           maxLength: _c.limits.textMaxLength,
           onSend: _submit,
         ),
@@ -328,16 +329,40 @@ class _HandoffBar extends StatelessWidget {
 class _InputBar extends StatelessWidget {
   const _InputBar({
     required this.controller,
+    required this.chat,
     required this.maxLength,
     required this.onSend,
   });
 
   final TextEditingController controller;
+  final ChatController chat;
   final int maxLength;
   final VoidCallback onSend;
 
-  // Фото (камера, галерея, загрузка) появятся в версии 0.2.
-  static const bool attachmentsEnabled = false;
+  Future<void> _chooseSource(BuildContext context) async {
+    final texts = ChatScope.of(context).config.texts;
+    final kind = await showModalBottomSheet<PhotoSourceKind>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: Text(texts.attachCamera),
+              onTap: () => Navigator.of(ctx).pop(PhotoSourceKind.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text(texts.attachGallery),
+              onTap: () => Navigator.of(ctx).pop(PhotoSourceKind.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (kind != null) await chat.pickPhotos(kind);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -345,61 +370,91 @@ class _InputBar extends StatelessWidget {
     final c = scope.colors;
     final t = scope.config.theme;
     final texts = scope.config.texts;
+    final issue = chat.attachIssue;
     return Container(
       color: c.background,
-      padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (attachmentsEnabled)
-            IconButton(
-              tooltip: 'attach',
-              icon: Icon(t.icons.attach),
-              onPressed: null,
-            ),
-          Expanded(
-            child: TextField(
-              controller: controller,
-              minLines: 1,
-              maxLines: 5,
-              maxLength: maxLength,
-              keyboardType: TextInputType.multiline,
-              textCapitalization: TextCapitalization.sentences,
-              style: t.textStyle.copyWith(color: c.assistantText),
-              buildCounter: (context,
-                      {required currentLength,
-                      required isFocused,
-                      maxLength}) =>
-                  null,
-              decoration: InputDecoration(
-                hintText: texts.inputHint,
-                hintStyle: t.textStyle.copyWith(color: c.secondaryText),
-                filled: true,
-                fillColor: c.inputBackground,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(t.inputRadius),
-                  borderSide: BorderSide(color: c.divider),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(t.inputRadius),
-                  borderSide: BorderSide(color: c.divider),
+          if (issue != null)
+            Semantics(
+              liveRegion: true,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    texts.attachIssueText(
+                      issue,
+                      maxBytes: chat.limits.attachmentMaxBytes,
+                      maxCount: chat.maxAttachments,
+                    ),
+                    style: t.smallTextStyle.copyWith(color: c.error),
+                  ),
                 ),
               ),
             ),
-          ),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: controller,
-            builder: (context, value, _) {
-              final enabled = value.text.trim().isNotEmpty;
-              return IconButton(
-                tooltip: texts.send,
-                icon: Icon(t.icons.send),
-                color: c.accent,
-                onPressed: enabled ? onSend : null,
-              );
-            },
+          if (chat.hasPending) PendingPhotosStrip(controller: chat),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                if (chat.canAttach)
+                  IconButton(
+                    tooltip: texts.attachPhoto,
+                    icon: Icon(t.icons.attach),
+                    color: c.secondaryText,
+                    onPressed: () => _chooseSource(context),
+                  ),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    minLines: 1,
+                    maxLines: 5,
+                    maxLength: maxLength,
+                    keyboardType: TextInputType.multiline,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: t.textStyle.copyWith(color: c.assistantText),
+                    buildCounter: (context,
+                            {required currentLength,
+                            required isFocused,
+                            maxLength}) =>
+                        null,
+                    decoration: InputDecoration(
+                      hintText: texts.inputHint,
+                      hintStyle: t.textStyle.copyWith(color: c.secondaryText),
+                      filled: true,
+                      fillColor: c.inputBackground,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(t.inputRadius),
+                        borderSide: BorderSide(color: c.divider),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(t.inputRadius),
+                        borderSide: BorderSide(color: c.divider),
+                      ),
+                    ),
+                  ),
+                ),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (context, value, _) {
+                    final enabled = chat.hasPending
+                        ? chat.pendingReady
+                        : value.text.trim().isNotEmpty;
+                    return IconButton(
+                      tooltip: texts.send,
+                      icon: Icon(t.icons.send),
+                      color: c.accent,
+                      onPressed: enabled ? onSend : null,
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ],
       ),

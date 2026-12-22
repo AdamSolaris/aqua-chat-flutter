@@ -9,7 +9,10 @@ import 'api/chat_api.dart';
 import 'api/sse_client.dart';
 import 'api/transport.dart';
 import 'core/basics.dart';
+import 'core/attachment_cache.dart';
 import 'core/chat_controller.dart';
+import 'core/image_picker_adapter.dart';
+import 'core/photos.dart';
 import 'core/link_handler.dart';
 import 'core/token_manager.dart';
 import 'public_types.dart';
@@ -25,6 +28,9 @@ abstract final class AquaChat {
   static http.Client? _client;
   static Transport? _transport;
   static ChatApi? _api;
+  static PhotoPicker? _photoPicker;
+  static PhotoPicker? _defaultPicker;
+  static final AttachmentCache _attachmentCache = AttachmentCache();
   static TokenManager? _tokens;
   static GuestIdHolder? _guest;
   static AquaChatStorage _storage = InMemoryAquaChatStorage();
@@ -69,6 +75,7 @@ abstract final class AquaChat {
     GlobalKey<NavigatorState>? navigatorKey,
     String? appVersion,
     AquaChatStorage? storage,
+    PhotoPicker? photoPicker,
     bool debugLog = false,
     @visibleForTesting http.Client? httpClient,
     @visibleForTesting void Function(String line)? logSink,
@@ -88,6 +95,7 @@ abstract final class AquaChat {
         _log.d('serverUrl is not https: allowed only for local tests');
       }
       if (storage != null) _storage = storage;
+      if (photoPicker != null) _photoPicker = photoPicker;
       final av =
           (appVersion == null || appVersion.isEmpty) ? 'unknown' : appVersion;
 
@@ -241,6 +249,9 @@ abstract final class AquaChat {
       orderId: orderId,
       source: source,
       localeCode: _localeCode(),
+      photoPicker:
+          _photoPicker ?? (_defaultPicker ??= ImagePickerPhotoPicker()),
+      attachmentCache: _attachmentCache,
       channelFactory: (onEvent, onError) => RealtimeChannel(
         transport: _transport!,
         log: _log,
@@ -281,6 +292,7 @@ abstract final class AquaChat {
     _tokens?.logout();
     await _guest?.clear();
     _unread.value = 0;
+    _attachmentCache.clear();
     _availability = null;
     _availabilityAt = null;
     _availabilityInflight = null;

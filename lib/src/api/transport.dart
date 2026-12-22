@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/basics.dart';
+import '../core/photos.dart';
 import '../core/token_manager.dart';
 
 /// HTTP-транспорт канала: заголовки раздела 4.1, ошибки раздела 4.3,
@@ -20,6 +21,7 @@ class Transport {
     this.appVersion = 'unknown',
     this.platform,
     this.requestTimeout = const Duration(seconds: 20),
+    this.uploadTimeout = const Duration(seconds: 90),
   });
 
   http.Client client;
@@ -31,6 +33,7 @@ class Transport {
   final AquaLog log;
   final String? platform;
   final Duration requestTimeout;
+  final Duration uploadTimeout;
 
   static const String _prefix = '/channel/v1';
 
@@ -136,6 +139,104 @@ class Transport {
     return _decodeObject(res.bodyBytes);
   }
 
+  /// Загрузка файла: `multipart/form-data`, поле `file`. Прогресс считается по
+  /// байтам, которые клиент реально забрал из тела запроса. Один повтор после
+  /// обновления токена, как у [send].
+  Future<Map<String, dynamic>> upload(
+    String path, {
+    required Uint8List bytes,
+    required String contentType,
+    required String filename,
+    void Function(int sent, int total)? onProgress,
+    UploadCancelToken? cancel,
+  }) async {
+    final first = await tokens.acquire();
+    if (first.unavailable) {
+      throw const AquaChatApiException('TOKEN_UNAVAILABLE', 0);
+    }
+    Future<Map<String, dynamic>> once(String? token) => _uploadOnce(
+        path, token, bytes, contentType, filename, onProgress, cancel);
+    try {
+      return await once(first.token);
+    } on AquaChatApiException catch (e) {
+      if (!e.isTokenError || first.token == null) rethrow;
+      log.d('token rejected on upload (${e.code}), refreshing once');
+      final second = await tokens.refreshAfterRejection(first.token);
+      if (second.unavailable) {
+        throw const AquaChatApiException('TOKEN_UNAVAILABLE', 0);
+      }
+      if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+      return once(second.token);
+    }
+  }
+
+  Future<Map<String, dynamic>> _uploadOnce(
+    String path,
+    String? token,
+    Uint8List bytes,
+    String contentType,
+    String filename,
+    void Function(int sent, int total)? onProgress,
+    UploadCancelToken? cancel,
+  ) async {
+    if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+    final boundary = 'aqua-chat-${uuidV4()}';
+    final head = utf8.encode('--$boundary\r\n'
+        'Content-Disposition: form-data; name="file"; filename="$filename"\r\n'
+        'Content-Type: $contentType\r\n\r\n');
+    final tail = utf8.encode('\r\n--$boundary--\r\n');
+    final total = head.length + bytes.length + tail.length;
+    final req = _UploadRequest('POST', uri(path), () async* {
+      yield head;
+      const chunk = 16 * 1024;
+      var sent = 0;
+      for (var i = 0; i < bytes.length; i += chunk) {
+        if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+        final end = i + chunk > bytes.length ? bytes.length : i + chunk;
+        yield Uint8List.sublistView(bytes, i, end);
+        sent = end;
+        onProgress?.call(sent, bytes.length);
+        // Дать циклу событий обработать отмену между блоками.
+        await Future<void>.delayed(Duration.zero);
+      }
+      yield tail;
+    }, total);
+    req.headers.addAll(headers(token: token));
+    req.headers['Content-Type'] = 'multipart/form-data; boundary=$boundary';
+
+    final http.StreamedResponse res;
+    try {
+      final send = client.send(req).timeout(uploadTimeout);
+      res = cancel == null
+          ? await send
+          : await Future.any<
+              http.StreamedResponse>(<Future<http.StreamedResponse>>[
+              send,
+              cancel.whenCancelled.then<http.StreamedResponse>(
+                  (_) => throw const UploadCancelled()),
+            ]);
+    } on UploadCancelled {
+      rethrow;
+    } on AquaChatApiException {
+      rethrow;
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw const UploadCancelled();
+      log.d('network error on upload: ${e.runtimeType}');
+      throw const AquaChatApiException('NETWORK', 0);
+    }
+    final List<int> body;
+    try {
+      body = await res.stream.toBytes().timeout(requestTimeout);
+    } catch (e) {
+      log.d('upload response read failed: ${e.runtimeType}');
+      throw const AquaChatApiException('NETWORK', 0);
+    }
+    if (res.statusCode >= 400) {
+      throw parseError(res.statusCode, body, res.headers);
+    }
+    return _decodeObject(body);
+  }
+
   /// Подключение к потоку событий. Возвращает ответ, когда сервер ответил 200.
   Future<http.StreamedResponse> openStream(
     String path, {
@@ -210,5 +311,20 @@ class Transport {
     final secs = ra == null ? null : int.tryParse(ra.trim());
     if (secs != null && secs >= 0) retry = Duration(seconds: secs);
     return AquaChatApiException(code, status, retryAfter: retry);
+  }
+}
+
+/// Запрос с телом из генератора: тело читается по мере отправки.
+class _UploadRequest extends http.BaseRequest {
+  _UploadRequest(super.method, super.url, this._body, int length) {
+    contentLength = length;
+  }
+
+  final Stream<List<int>> Function() _body;
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(_body());
   }
 }

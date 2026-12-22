@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
@@ -6,21 +7,48 @@ import '../api/chat_api.dart';
 import '../api/sse_client.dart';
 import '../models.dart';
 import '../public_types.dart';
+import 'attachment_cache.dart';
 import 'basics.dart';
 import 'feed_store.dart';
+import 'photos.dart';
 import 'token_manager.dart';
 
 enum ChatPhase { loading, ready, unavailable, updateRequired }
 
 class _Outgoing {
-  _Outgoing(this.cmid, this.text, this.kind, this.replyTo);
+  _Outgoing(this.cmid, this.text, this.kind, this.replyTo,
+      [this.attachments = const <ChatAttachment>[]]);
   String cmid;
   final String text;
 
-  /// `text` | `quick_reply` | `card`
+  /// `text` | `quick_reply` | `card` | `photo`
   final String kind;
   final Map<String, String>? replyTo;
+
+  /// Загруженные фото: их `id` уходят в `attachment_ids` при каждом повторе.
+  final List<ChatAttachment> attachments;
   bool reported = false;
+}
+
+enum PendingState { uploading, uploaded, failed }
+
+/// Фото, выбранное для отправки: миниатюра, прогресс загрузки, итог.
+class PendingPhoto {
+  PendingPhoto(this.id, this.photo, this.mime, this.preview);
+
+  final String id;
+  final PickedPhoto photo;
+  final String mime;
+
+  /// Содержимое для миниатюры над полем ввода.
+  final Uint8List preview;
+  PendingState state = PendingState.uploading;
+
+  /// Доля загруженного, 0..1.
+  double progress = 0;
+  AttachIssue? issue;
+  ChatAttachment? attachment;
+  UploadCancelToken cancel = UploadCancelToken();
 }
 
 int _pow2(int n) => 1 << (n < 1 ? 0 : (n > 5 ? 4 : n - 1));
@@ -43,10 +71,12 @@ class ChatController extends ChangeNotifier {
     this.source = 'button',
     this.localeCode,
     this.channelFactory,
+    this.photoPicker,
+    AttachmentCache? attachmentCache,
     this.sendRetryBase = const Duration(seconds: 3),
     this.reconnectBase = const Duration(seconds: 5),
     this.typingTimeout = const Duration(seconds: 60),
-  });
+  }) : attachmentCache = attachmentCache ?? AttachmentCache();
 
   final ChatApi api;
   final TokenManager tokens;
@@ -56,6 +86,10 @@ class ChatController extends ChangeNotifier {
   final void Function(int count) setUnread;
   final String? localeCode;
   final ChannelFactory? channelFactory;
+
+  /// Источник фото; `null` — кнопка «Прикрепить фото» скрыта.
+  final PhotoPicker? photoPicker;
+  final AttachmentCache attachmentCache;
   final Duration sendRetryBase;
   final Duration reconnectBase;
   final Duration typingTimeout;
@@ -90,6 +124,14 @@ class ChatController extends ChangeNotifier {
   int _localCounter = 0;
   final List<_Outgoing> _queue = <_Outgoing>[];
   final Map<String, _Outgoing> _outgoing = <String, _Outgoing>{};
+
+  /// Фото к отправке, в порядке добавления.
+  final List<PendingPhoto> pending = <PendingPhoto>[];
+
+  /// Последняя причина отказа для показа над полем ввода.
+  AttachIssue? attachIssue;
+  Future<void> _uploadChain = Future<void>.value();
+  int _pendingCounter = 0;
 
   bool get disposed => _disposed;
   RealtimeChannel? get channel => _channel;
@@ -220,6 +262,8 @@ class ChatController extends ChangeNotifier {
       store.clear();
       _queue.clear();
       _outgoing.clear();
+      _dropPending();
+      attachmentCache.clear();
       handoff = null;
       startReplies = const <QuickReply>[];
       nextCursor = null;
@@ -395,6 +439,211 @@ class ChatController extends ChangeNotifier {
     _enqueue(_Outgoing(uuidV4(), t, 'text', null), t);
   }
 
+  // ------------------------------------------------------------------ фото
+
+  /// Сколько фото можно приложить к одному сообщению.
+  int get maxAttachments {
+    final n = limits.attachmentsMaxCount;
+    if (!isGuestMode) return n;
+    final g = limits.guestAttachmentsMaxCount ?? 2;
+    return g < n ? g : n;
+  }
+
+  /// Кнопка «Прикрепить фото» показывается, если есть источник и сервер разрешает.
+  bool get canAttach =>
+      photoPicker != null && phase == ChatPhase.ready && maxAttachments > 0;
+
+  bool get hasPending => pending.isNotEmpty;
+
+  /// Все выбранные фото загружены: можно отправлять.
+  bool get pendingReady =>
+      pending.isNotEmpty &&
+      pending.every((p) => p.state == PendingState.uploaded);
+
+  /// Есть загрузка в процессе или неудачная: отправка закрыта.
+  bool get pendingBlocking =>
+      pending.any((p) => p.state != PendingState.uploaded);
+
+  void clearAttachIssue() {
+    if (attachIssue != null) {
+      attachIssue = null;
+      _notify();
+    }
+  }
+
+  void _issue(AttachIssue i) {
+    attachIssue = i;
+    _notify();
+  }
+
+  /// Выбор фото из камеры или галереи, проверка и загрузка каждого файла.
+  Future<void> pickPhotos(PhotoSourceKind kind) async {
+    final picker = photoPicker;
+    if (picker == null || _disposed) return;
+    attachIssue = null;
+    final room = maxAttachments - pending.length;
+    if (room <= 0) {
+      _issue(AttachIssue.limit);
+      return;
+    }
+    final List<PickedPhoto> picked;
+    try {
+      picked = await picker.pick(kind, limit: room);
+    } on PhotoPermissionDenied {
+      if (!_disposed) _issue(AttachIssue.permissionDenied);
+      return;
+    } catch (e) {
+      log.d('photo pick failed: ${e.runtimeType}');
+      if (!_disposed) _issue(AttachIssue.pickFailed);
+      return;
+    }
+    if (_disposed || picked.isEmpty) return;
+    AttachIssue? first;
+    var free = maxAttachments - pending.length;
+    for (final f in picked) {
+      if (free <= 0) {
+        first ??= AttachIssue.limit;
+        break;
+      }
+      final check = await checkPhoto(f, limits);
+      if (_disposed) return;
+      if (!check.ok) {
+        first ??= check.issue;
+        continue;
+      }
+      final Uint8List bytes;
+      try {
+        bytes = await f.readAll();
+      } catch (_) {
+        first ??= AttachIssue.invalid;
+        continue;
+      }
+      if (_disposed) return;
+      // Размер перепроверяем по факту прочитанного.
+      if (bytes.length > limits.attachmentMaxBytes) {
+        first ??= AttachIssue.tooLarge;
+        continue;
+      }
+      final p = PendingPhoto('p${++_pendingCounter}', f, check.mime!, bytes);
+      pending.add(p);
+      free--;
+      _startUpload(p);
+    }
+    attachIssue = first;
+    _notify();
+  }
+
+  void _startUpload(PendingPhoto p) {
+    p.state = PendingState.uploading;
+    p.progress = 0;
+    p.issue = null;
+    p.cancel = UploadCancelToken();
+    _notify();
+    // Файлы грузятся по одному, каждый отдельным запросом.
+    _uploadChain = _uploadChain.then((_) => _upload(p));
+  }
+
+  Future<void> _upload(PendingPhoto p) async {
+    if (_disposed || p.cancel.isCancelled || !pending.contains(p)) return;
+    try {
+      final a = await api.uploadAttachment(
+        bytes: p.preview,
+        mime: p.mime,
+        cancel: p.cancel,
+        onProgress: (sent, total) {
+          if (_disposed || p.cancel.isCancelled || total <= 0) return;
+          p.progress = sent / total;
+          _notify();
+        },
+      );
+      if (_disposed || p.cancel.isCancelled) return;
+      p.attachment = a;
+      p.progress = 1;
+      p.state = PendingState.uploaded;
+      _notify();
+    } on UploadCancelled {
+      // Пользователь убрал фото: ничего показывать не нужно.
+    } on AquaChatApiException catch (e) {
+      if (_disposed || p.cancel.isCancelled) return;
+      p.state = PendingState.failed;
+      p.issue = attachIssueFor(e);
+      if (e.status == 426) _handleError(e);
+      _notify();
+    } catch (e) {
+      log.d('upload failed: ${e.runtimeType}');
+      if (_disposed || p.cancel.isCancelled) return;
+      p.state = PendingState.failed;
+      p.issue = AttachIssue.failed;
+      _notify();
+    }
+  }
+
+  /// Понятная причина по ответу сервера на загрузку.
+  static AttachIssue attachIssueFor(AquaChatApiException e) {
+    switch (e.status) {
+      case 413:
+        return AttachIssue.tooLarge;
+      case 415:
+        return AttachIssue.badType;
+      case 422:
+        return AttachIssue.invalid;
+      case 429:
+        return AttachIssue.rateLimited;
+      case 501:
+        return AttachIssue.notAvailable;
+    }
+    if (e.isNetwork || e.status == 0 || e.status >= 500) {
+      return AttachIssue.network;
+    }
+    return AttachIssue.failed;
+  }
+
+  /// Убрать фото из набора; идущая загрузка отменяется.
+  void removePending(String id) {
+    final i = pending.indexWhere((p) => p.id == id);
+    if (i < 0) return;
+    pending[i].cancel.cancel();
+    pending.removeAt(i);
+    attachIssue = null;
+    _notify();
+  }
+
+  /// Повторить загрузку фото, которое не загрузилось.
+  void retryUpload(String id) {
+    for (final p in pending) {
+      if (p.id == id && p.state == PendingState.failed) {
+        attachIssue = null;
+        _startUpload(p);
+        return;
+      }
+    }
+  }
+
+  void _dropPending() {
+    for (final p in pending) {
+      p.cancel.cancel();
+    }
+    pending.clear();
+    attachIssue = null;
+  }
+
+  /// Отправка из поля ввода: текст и/или загруженные фото.
+  /// Возвращает `false`, если отправлять пока нечего или фото ещё грузятся.
+  bool submit(String text) {
+    final t = text.trim();
+    if (pending.isEmpty) {
+      if (t.isEmpty || t.length > limits.textMaxLength) return false;
+      sendText(t);
+      return true;
+    }
+    if (!pendingReady || t.length > limits.textMaxLength) return false;
+    final atts = <ChatAttachment>[for (final p in pending) p.attachment!];
+    pending.clear();
+    attachIssue = null;
+    _enqueue(_Outgoing(uuidV4(), t, 'photo', null, atts), t);
+    return true;
+  }
+
   /// Нажатие кнопки быстрого ответа или карточки: `reply_to` и текст = payload.
   void sendReply({
     required String kind,
@@ -431,6 +680,7 @@ class ChatController extends ChangeNotifier {
         text: shownText,
         createdAt: DateTime.now(),
       ),
+      attachments: o.attachments,
     ));
   }
 
@@ -471,6 +721,7 @@ class ChatController extends ChangeNotifier {
             clientMessageId: o.cmid,
             text: o.text,
             replyTo: o.replyTo,
+            attachmentIds: <String>[for (final a in o.attachments) a.id],
           );
           if (_disposed) return;
           _queue.remove(o);
@@ -500,7 +751,8 @@ class ChatController extends ChangeNotifier {
             _outgoing.remove(o.cmid);
             final old = _localFor(o.cmid);
             final shown = old?.message?.text ?? o.text;
-            final fresh = _Outgoing(uuidV4(), o.text, o.kind, o.replyTo);
+            final fresh =
+                _Outgoing(uuidV4(), o.text, o.kind, o.replyTo, o.attachments);
             if (old != null) {
               // Убираем старую локальную реплику, добавляем новую с новым id.
               store.removeLocal(o.cmid);
@@ -592,6 +844,7 @@ class ChatController extends ChangeNotifier {
     _readTimer?.cancel();
     _pumpTimer?.cancel();
     _channel?.stop();
+    _dropPending();
     super.dispose();
   }
 }

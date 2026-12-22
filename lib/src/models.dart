@@ -193,6 +193,8 @@ class ChatAttachment {
     this.previewUrl,
     this.width,
     this.height,
+    this.sizeBytes,
+    this.expiresAt,
   });
 
   final String id;
@@ -201,6 +203,10 @@ class ChatAttachment {
   final String? previewUrl;
   final int? width;
   final int? height;
+  final int? sizeBytes;
+
+  /// Когда истекают подписанные ссылки; новые — `GET /attachments/{id}`.
+  final DateTime? expiresAt;
 
   static ChatAttachment? fromJson(Map<String, dynamic> m) {
     final url = _s(m['url']);
@@ -212,7 +218,15 @@ class ChatAttachment {
       previewUrl: _s(m['preview_url']),
       width: _i(m['width']),
       height: _i(m['height']),
+      sizeBytes: _i(m['size_bytes']),
+      expiresAt: DateTime.tryParse(_s(m['expires_at']) ?? ''),
     );
+  }
+
+  /// Ответ `POST /attachments` и `GET /attachments/{id}`: `{attachment: {...}}`.
+  static ChatAttachment? fromEnvelope(Map<String, dynamic> json) {
+    final m = _m(json['attachment']);
+    return m == null ? null : fromJson(m);
   }
 }
 
@@ -321,10 +335,37 @@ class HandoffState {
   }
 }
 
+List<String> _types(Object? v) {
+  if (v is! List) return ChatLimits.defaultAttachmentTypes;
+  final out = <String>[
+    for (final e in v)
+      if (e is String && e.isNotEmpty) e.toLowerCase(),
+  ];
+  return out.isEmpty ? ChatLimits.defaultAttachmentTypes : out;
+}
+
 class ChatLimits {
-  const ChatLimits({this.textMaxLength = 4000, this.attachmentsMaxCount = 5});
+  const ChatLimits({
+    this.textMaxLength = 4000,
+    this.attachmentsMaxCount = 5,
+    this.attachmentMaxBytes = 10485760,
+    this.attachmentTypes = defaultAttachmentTypes,
+    this.guestAttachmentsMaxCount,
+  });
+
+  static const List<String> defaultAttachmentTypes = <String>[
+    'image/jpeg',
+    'image/png',
+    'image/heic',
+  ];
+
   final int textMaxLength;
   final int attachmentsMaxCount;
+  final int attachmentMaxBytes;
+  final List<String> attachmentTypes;
+
+  /// Предел фото в сообщении для гостя; `null` — сервер не прислал (берём 2).
+  final int? guestAttachmentsMaxCount;
 
   static ChatLimits fromJson(Object? json) {
     final m = _m(json);
@@ -332,6 +373,9 @@ class ChatLimits {
     return ChatLimits(
       textMaxLength: _i(m['text_max_length']) ?? 4000,
       attachmentsMaxCount: _i(m['attachments_max_count']) ?? 5,
+      attachmentMaxBytes: _i(m['attachment_max_bytes']) ?? 10485760,
+      attachmentTypes: _types(m['attachment_types']),
+      guestAttachmentsMaxCount: _i(m['guest_attachments_max_count']),
     );
   }
 }

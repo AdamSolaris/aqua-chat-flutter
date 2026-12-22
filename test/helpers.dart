@@ -31,11 +31,13 @@ String makeJwt(DateTime exp, {String tag = 'a'}) =>
 
 /// Запрос, как его увидел сервер.
 class Req {
-  Req(this.method, this.url, this.headers, this.body);
+  Req(this.method, this.url, this.headers, this.body,
+      [this.bodyBytes = const <int>[]]);
   final String method;
   final Uri url;
   final Map<String, String> headers;
   final String body;
+  final List<int> bodyBytes;
 
   String get path => url.path;
   Map<String, dynamic> get json => body.isEmpty
@@ -129,9 +131,10 @@ class Harness {
   })  : storage = storage ?? InMemoryAquaChatStorage(),
         log = AquaLog(enabled: logLines != null, sink: logLines?.add) {
     client = MockClient.streaming((request, bodyStream) async {
-      final body = await bodyStream.bytesToString();
+      final bytes = await bodyStream.toBytes();
+      final body = utf8.decode(bytes, allowMalformed: true);
       final req = Req(request.method, request.url,
-          Map<String, String>.from(request.headers), body);
+          Map<String, String>.from(request.headers), body, bytes);
       requests.add(req);
       return handler(req);
     });

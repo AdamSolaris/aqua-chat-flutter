@@ -4,6 +4,7 @@ import '../core/chat_controller.dart';
 import '../core/link_handler.dart';
 import '../models.dart';
 import '../public_types.dart';
+import 'attachment_widgets.dart';
 import 'markdown.dart';
 import 'texts.dart';
 import 'theme.dart';
@@ -432,79 +433,6 @@ class ActionButton extends StatelessWidget {
         params: action.params,
       )),
     );
-  }
-}
-
-/// Миниатюры вложений (до 5) и просмотр по нажатию.
-class AttachmentsView extends StatelessWidget {
-  const AttachmentsView({super.key, required this.attachments});
-  final List<ChatAttachment> attachments;
-
-  @override
-  Widget build(BuildContext context) {
-    final scope = ChatScope.of(context);
-    final texts = scope.config.texts;
-    final shown = attachments.take(5).toList();
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: <Widget>[
-        for (final a in shown)
-          Semantics(
-            button: true,
-            label: texts.attachmentOpen,
-            onTap: () => _view(context, a),
-            excludeSemantics: true,
-            child: GestureDetector(
-              onTap: () => _view(context, a),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.network(
-                  a.previewUrl ?? a.url,
-                  width: 96,
-                  height: 96,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => SizedBox(
-                    width: 96,
-                    height: 96,
-                    child: Icon(Icons.broken_image_outlined,
-                        color: scope.colors.secondaryText),
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  void _view(BuildContext context, ChatAttachment a) {
-    final texts = ChatScope.of(context).config.texts;
-    Navigator.of(context).push(MaterialPageRoute<void>(
-      fullscreenDialog: true,
-      builder: (ctx) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          leading: IconButton(
-            tooltip: texts.attachmentClose,
-            icon: const Icon(Icons.close),
-            onPressed: () => Navigator.of(ctx).pop(),
-          ),
-        ),
-        body: Center(
-          child: InteractiveViewer(
-            child: Image.network(
-              a.url,
-              errorBuilder: (_, __, ___) => const Icon(
-                  Icons.broken_image_outlined,
-                  color: Colors.white54),
-            ),
-          ),
-        ),
-      ),
-    ));
   }
 }
 
