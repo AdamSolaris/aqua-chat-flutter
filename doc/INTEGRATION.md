@@ -36,7 +36,7 @@
 dependencies:
   aqua_chat:
     git:
-      url: <url репозитория>
+      url: https://github.com/AdamSolaris/aqua-chat-flutter.git
       ref: v0.1.0-dev.1
 ```
 
