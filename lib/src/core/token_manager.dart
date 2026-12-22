@@ -89,6 +89,7 @@ class TokenManager {
   void replaceProvider(Future<String?> Function() provider) {
     _provider = provider;
     _generation++;
+    _hadToken = false;
     _token = null;
     _exp = null;
     _fetchedAt = null;
@@ -154,9 +155,13 @@ class TokenManager {
   /// Текущий токен; обновляет его за срок обновления до `exp`.
   Future<TokenResult> acquire() {
     if (_fresh()) return Future<TokenResult>.value(TokenResult.token(_token!));
-    // После сбоя провайдера пока действует старый токен, провайдер не дёргаем.
-    if (_inBackoff && _notExpired()) {
-      return Future<TokenResult>.value(TokenResult.token(_token!));
+    // После сбоя провайдера действует пауза: пока токен жив, отдаём его; если
+    // он истёк, честно сообщаем «недоступен», не дёргая провайдера на каждый
+    // запрос. Без токена вовсе (первый вход) пауза не мешает ручному повтору.
+    if (_inBackoff && _token != null) {
+      return Future<TokenResult>.value(_notExpired()
+          ? TokenResult.token(_token!)
+          : const TokenResult.unavailable());
     }
     return _fetch();
   }

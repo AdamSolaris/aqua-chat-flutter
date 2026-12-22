@@ -81,7 +81,7 @@ class AquaChatApiException implements Exception {
 
 /// Хранилище небольших значений (guest_id, device_id).
 ///
-/// В 0.1 пакет не зависит от защищённого хранилища: приложение может передать
+/// Пакет не зависит от защищённого хранилища: приложение может передать
 /// свою реализацию (пример на flutter_secure_storage — в doc/INTEGRATION.md).
 abstract class AquaChatStorage {
   Future<String?> read(String key);

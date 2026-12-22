@@ -60,7 +60,7 @@ abstract final class AquaChat {
   static Future<bool>? _availabilityInflight;
 
   // Push: данные, пришедшие до startUp, и токен устройства
-  // (в 0.1 только запоминается, регистрации устройства нет).
+  // (пока только запоминается, регистрации устройства нет).
   static String? _pushToken;
   static AquaPushTokenType _pushTokenType = AquaPushTokenType.fcm;
   static bool _pendingOpenFromPush = false;
@@ -152,12 +152,14 @@ abstract final class AquaChat {
           appVersion: av,
         );
       }
-      _api = ChatApi(_transport!);
+      // Один ChatApi на процесс: экраны, созданные раньше, держат тот же объект,
+      // и сброс «клиент вне пилота» касается и их.
+      (_api ??= ChatApi(_transport!)).resetUnreadBlock();
       _availability = null;
       _availabilityAt = null;
       _started = true;
 
-      // device_id для будущей регистрации push (с версии 0.2).
+      // device_id для будущей регистрации push (в следующей версии).
       try {
         if (await _storage.read(kDeviceIdKey) == null) {
           await _storage.write(kDeviceIdKey, uuidV4());
@@ -348,16 +350,18 @@ abstract final class AquaChat {
   static Future<void> logout() async {
     _requireStarted();
     _tokens?.logout();
-    await _guest?.clear();
     _unread.value = 0;
     _attachmentCache.clear();
     _availability = null;
     _availabilityAt = null;
     _availabilityInflight = null;
+    // Сначала экраны (их открытие в пути устаревает), потом гостевой id: так
+    // запись `guest.set` из старого открытия не переживёт выход.
     for (final c in _liveControllers()) {
       await c.restart(wipe: true);
     }
-    // TODO(с версии 0.2, когда сервер включит push): отвязка push-устройства
+    await _guest?.clear();
+    // TODO(когда сервер включит push): отвязка push-устройства
     // DELETE /channel/v1/push-devices/{device_id}.
   }
 
@@ -395,13 +399,13 @@ abstract final class AquaChat {
 
   // ------------------------------------------------------------------- push
 
-  /// Запоминает push-токен. Регистрации устройства на сервере в 0.1 нет.
+  /// Запоминает push-токен. Регистрации устройства на сервере пока нет.
   static void setPushToken(String? token,
       {AquaPushTokenType type = AquaPushTokenType.fcm}) {
     try {
       _pushToken = (token == null || token.isEmpty) ? null : token;
       _pushTokenType = type;
-      // TODO(с версии 0.2, когда сервер включит push): PUT /channel/v1/push-devices
+      // TODO(когда сервер включит push): PUT /channel/v1/push-devices
       // с токеном чата, device_id и app_id; при null — отвязка устройства.
     } catch (_) {}
   }
@@ -611,6 +615,9 @@ abstract final class AquaChat {
   @visibleForTesting
   static set debugFirstFrameRasterized(bool? v) =>
       _debugFirstFrameRasterized = v;
+
+  @visibleForTesting
+  static ChatApi? get debugApi => _api;
 
   @visibleForTesting
   static int get debugLiveCount => _hosts.length;

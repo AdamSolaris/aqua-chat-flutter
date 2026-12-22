@@ -14,6 +14,8 @@ import 'package:aqua_chat/src/models.dart';
 import 'package:aqua_chat/src/ui/feed_widgets.dart' show formatDay;
 import 'package:aqua_chat/src/ui/markdown.dart';
 import 'package:aqua_chat/src/ui/texts.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/material.dart' show DefaultMaterialLocalizations;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -353,36 +355,40 @@ void main() {
       });
     }
 
-    test('опрос: ошибки сети дают нарастающую паузу, а не удар каждые 3 с',
-        () async {
-      final holds = <StreamController<List<int>>>[];
-      var polls = 0;
-      final h = Harness(handler: (req) {
-        if (req.path.endsWith('/events/poll')) {
-          polls++;
-          throw http.ClientException('offline');
+    test('опрос: ошибки сети дают нарастающую паузу, а не удар каждые 3 с', () {
+      fakeAsync((fa) {
+        final holds = <StreamController<List<int>>>[];
+        var polls = 0;
+        final h = Harness(handler: (req) {
+          if (req.path.endsWith('/events/poll')) {
+            polls++;
+            throw http.ClientException('offline');
+          }
+          final c = StreamController<List<int>>();
+          holds.add(c);
+          return http.StreamedResponse(c.stream, 200);
+        });
+        final ch = RealtimeChannel(
+          transport: h.transport,
+          log: h.log,
+          firstByteTimeout: const Duration(milliseconds: 20),
+          pollInterval: const Duration(milliseconds: 5),
+          backoffBase: const Duration(milliseconds: 20),
+          backoffMax: const Duration(milliseconds: 120),
+        );
+        ch.start(0);
+        for (var i = 0; i < 60; i++) {
+          fa.elapse(const Duration(milliseconds: 10));
+          fa.flushMicrotasks();
         }
-        final c = StreamController<List<int>>();
-        holds.add(c);
-        return http.StreamedResponse(c.stream, 200);
+        ch.stop();
+        expect(polls, greaterThan(0));
+        // Без паузы набралось бы около сотни запросов.
+        expect(polls, lessThan(20));
+        for (final c in holds) {
+          unawaited(c.close());
+        }
       });
-      final ch = RealtimeChannel(
-        transport: h.transport,
-        log: h.log,
-        firstByteTimeout: const Duration(milliseconds: 20),
-        pollInterval: const Duration(milliseconds: 5),
-        backoffBase: const Duration(milliseconds: 20),
-        backoffMax: const Duration(milliseconds: 120),
-      );
-      ch.start(0);
-      await waitFor(() => polls >= 1);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      ch.stop();
-      // Без паузы набралось бы около сотни запросов.
-      expect(polls, lessThan(20));
-      for (final c in holds) {
-        unawaited(c.close());
-      }
     });
   });
 
@@ -415,7 +421,7 @@ void main() {
       c.dispose();
     });
 
-    test('идентификаторы p_ и a_ не отправляются', () async {
+    test('временный p_ не отправляется, запасной a_ отправляется', () async {
       final h = readHarness(<Map<String, dynamic>>[
         feedItemJson('a:1', eventId: 1),
         feedItemJson('a_fallback', eventId: 2, text: 'запасной ответ'),
@@ -425,24 +431,32 @@ void main() {
       await c.open();
       c.noteLastVisible();
       await waitFor(() => h.where('POST', '/read').isNotEmpty);
-      expect(h.where('POST', '/read').single.json['last_read_id'], 'a:1');
+      expect(
+          h.where('POST', '/read').single.json['last_read_id'], 'a_fallback');
       c.dispose();
     });
 
-    test('422: идентификатор запоминается и больше не повторяется', () async {
-      final h = readHarness(<Map<String, dynamic>>[
-        feedItemJson('a:1', eventId: 1),
-      ], status: 422);
-      final c = ctl(h);
-      await c.open();
-      c.noteLastVisible();
-      await waitFor(() => h.where('POST', '/read').isNotEmpty);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      c.noteLastVisible();
-      // Прежняя логика повторяла запрос через 2 с.
-      await Future<void>.delayed(const Duration(milliseconds: 2400));
-      expect(h.where('POST', '/read'), hasLength(1));
-      c.dispose();
+    test('422: идентификатор запоминается и больше не повторяется', () {
+      fakeAsync((fa) {
+        final h = readHarness(<Map<String, dynamic>>[
+          feedItemJson('a_unknown', eventId: 1),
+        ], status: 422);
+        final c = ctl(h);
+        unawaited(c.open());
+        fa.flushMicrotasks();
+        c.noteLastVisible();
+        fa.flushMicrotasks();
+        expect(h.where('POST', '/read'), hasLength(1));
+        // Прежняя логика повторяла запрос через 2 с.
+        c.noteLastVisible();
+        fa.elapse(const Duration(seconds: 5));
+        fa.flushMicrotasks();
+        c.noteLastVisible();
+        fa.elapse(const Duration(seconds: 5));
+        fa.flushMicrotasks();
+        expect(h.where('POST', '/read'), hasLength(1));
+        c.dispose();
+      });
     });
   });
 
@@ -873,6 +887,149 @@ void main() {
     });
   });
 
+  group('повторное ревью', () {
+    test('открытие устарело на записи гостевого id: лента не оживает',
+        () async {
+      final gate = Completer<void>();
+      final storage = _GateStorage(gate);
+      final h = Harness(
+        storage: storage,
+        handler: (req) =>
+            jsonRes(openJson(mode: 'guest', guestId: 'g_old', items: [
+          feedItemJson('a:1', eventId: 1),
+        ])),
+      );
+      final c = ctl(h);
+      final f = c.open();
+      await waitFor(() => storage.writes > 0);
+      // Выход, пока открытие пишет гостевой id.
+      h.tokens.logout();
+      await c.restart(wipe: true);
+      await h.guest.clear();
+      gate.complete();
+      await f;
+      expect(c.phase, ChatPhase.closed);
+      expect(c.store.isEmpty, isTrue);
+      expect(h.guest.value, isNull);
+      c.dispose();
+    });
+
+    test('session.ended guest_merged: после logout чат не открывается заново',
+        () async {
+      final gate = Completer<void>();
+      final storage = _GateStorage(gate, gateDelete: true);
+      final holds = <StreamController<List<int>>>[];
+      var opens = 0;
+      final h = Harness(
+        storage: storage,
+        handler: (req) {
+          if (req.path.endsWith('/open')) {
+            opens++;
+            return jsonRes(openJson(mode: 'guest', guestId: 'g_1'));
+          }
+          final c = StreamController<List<int>>();
+          holds.add(c);
+          return http.StreamedResponse(c.stream, 200);
+        },
+      );
+      final c = ctl(h, channelFactory: sse(h));
+      await c.open();
+      await waitFor(() => holds.length == 1);
+      holds[0].add(utf8.encode(
+          'id: 11\nevent: session.ended\ndata: {"reason":"guest_merged"}\n\n'));
+      await waitFor(() => storage.deletes > 0);
+      await c.restart(wipe: true);
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(opens, 1);
+      expect(c.phase, ChatPhase.closed);
+      c.dispose();
+      for (final x in holds) {
+        unawaited(x.close());
+      }
+    });
+
+    test('смена клиента без logout: реплики A не уходят от имени B', () async {
+      var failPost = true;
+      final h = Harness(
+        tokenProvider: () async => jwt(),
+        handler: (req) {
+          if (req.path.endsWith('/open')) return jsonRes(openJson());
+          if (req.method == 'POST' && req.path.endsWith('/messages')) {
+            return failPost
+                ? errorRes('SERVICE_UNAVAILABLE', 503)
+                : postOk(req);
+          }
+          return jsonRes(<String, dynamic>{});
+        },
+      );
+      final c = ctl(h);
+      await c.open();
+      c.sendText('секрет клиента A');
+      await waitFor(() => h.where('POST', '/messages').isNotEmpty);
+      // Повторный startUp для другого клиента (провайдер заменён).
+      h.tokens.replaceProvider(() async => jwt('b'));
+      await c.restart();
+      failPost = false;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(c.store.items.where((e) => e.isLocal), isEmpty);
+      expect(c.store.items, isEmpty);
+      final texts =
+          h.where('POST', '/messages').skip(1).map((r) => r.json['text']);
+      expect(texts.where((t) => t == 'секрет клиента A'), isEmpty,
+          reason: 'после смены клиента реплика A не отправляется');
+      c.dispose();
+    });
+
+    test('сбой загрузки фото: причина сразу видна в attachIssue', () async {
+      final h = Harness(handler: (req) {
+        if (req.path.endsWith('/open')) return jsonRes(openJson());
+        if (req.path.endsWith('/attachments')) {
+          return errorRes('RATE_LIMITED', 429);
+        }
+        return jsonRes(<String, dynamic>{});
+      });
+      final picker = FakePicker();
+      final c = ctl(h, picker: picker);
+      await c.open();
+      picker.next = <PickedPhoto>[PickedPhoto.memory('a', jpeg())];
+      await c.pickPhotos(PhotoSourceKind.gallery);
+      await waitFor(() => c.pending.single.state == PendingState.failed);
+      expect(c.attachIssue, AttachIssue.rateLimited);
+      c.removePending(c.pending.single.id);
+      expect(c.attachIssue, isNull);
+      c.dispose();
+    });
+
+    test('progressNotifier освобождается при удалении и отправке фото',
+        () async {
+      final h = Harness(handler: (req) {
+        if (req.path.endsWith('/open')) return jsonRes(openJson());
+        if (req.path.endsWith('/attachments')) return attRes('att-1');
+        if (req.method == 'POST') return postOk(req);
+        return jsonRes(<String, dynamic>{});
+      });
+      final picker = FakePicker();
+      final c = ctl(h, picker: picker);
+      await c.open();
+      picker.next = <PickedPhoto>[
+        PickedPhoto.memory('a', jpeg()),
+        PickedPhoto.memory('b', jpeg()),
+      ];
+      await c.pickPhotos(PhotoSourceKind.gallery);
+      await waitFor(() => c.pendingReady);
+      final removed = c.pending.first;
+      final sent = c.pending.last;
+      c.removePending(removed.id);
+      expect(() => removed.progressNotifier.addListener(() {}),
+          throwsA(isA<FlutterError>()));
+      c.submit('');
+      expect(() => sent.progressNotifier.addListener(() {}),
+          throwsA(isA<FlutterError>()));
+      c.dispose();
+    });
+  });
+
   group('разметка', () {
     test('сущности сервера: &amp; раскрывается последним', () {
       expect(decodeServerEntities('&lt;b&gt; &amp;lt; &amp;amp; a&amp;b'),
@@ -914,4 +1071,27 @@ class _FnClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) => _f(request);
+}
+
+/// Хранилище, у которого запись (или удаление) ждёт сигнала.
+class _GateStorage extends InMemoryAquaChatStorage {
+  _GateStorage(this.gate, {this.gateDelete = false});
+  final Completer<void> gate;
+  final bool gateDelete;
+  int writes = 0;
+  int deletes = 0;
+
+  @override
+  Future<void> write(String key, String value) async {
+    writes++;
+    if (!gateDelete) await gate.future;
+    await super.write(key, value);
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    deletes++;
+    if (gateDelete) await gate.future;
+    await super.delete(key);
+  }
 }

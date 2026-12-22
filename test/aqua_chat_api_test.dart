@@ -103,6 +103,19 @@ void main() {
           reason: 'через 6 с это обычное уведомление на переднем плане');
     });
 
+    test('startUp: один ChatApi на процесс, сброс «вне пилота»', () async {
+      await start(MockClient((r) async =>
+          http.Response('{"error":{"code":"NOT_AVAILABLE"}}', 403)));
+      final api = AquaChat.debugApi!;
+      await waitFor(() => api.unreadBlocked);
+      await start(MockClient((r) async => http.Response(
+          '{"unread_count": 5}', 200,
+          headers: <String, String>{'content-type': 'application/json'})));
+      expect(identical(AquaChat.debugApi, api), isTrue);
+      await waitFor(() => AquaChat.unreadCount.value == 5);
+      expect(api.unreadBlocked, isFalse);
+    });
+
     test('setPushToken только запоминает токен', () async {
       final calls = <String>[];
       await start(MockClient((r) async {

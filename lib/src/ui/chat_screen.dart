@@ -128,13 +128,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final cfg = widget.config;
     final colors =
         cfg.theme.colorsFor(MediaQuery.platformBrightnessOf(context));
-    final visible = (ModalRoute.of(context)?.isCurrent ?? true) &&
-        TickerMode.valuesOf(context).enabled;
+    // TickerMode.of есть и во Flutter 3.19 (минимум пакета); в новых версиях
+    // его заменил valuesOf, которого в 3.19 нет.
+    // ignore: deprecated_member_use
+    final tabOn = TickerMode.of(context);
+    final visible = (ModalRoute.of(context)?.isCurrent ?? true) && tabOn;
     if (visible != _visible) {
       _visible = visible;
       widget.onVisibilityChanged?.call(visible);
       if (visible) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          // Экран закрыт `logout()`, пока был скрыт: при показе открываем.
+          if (_c.phase == ChatPhase.closed) unawaited(_c.ensureOpen());
           _markReadIfAtBottom();
         });
       }

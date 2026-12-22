@@ -264,7 +264,8 @@ class RealtimeChannel {
     final done = Completer<_End>();
     var gotAny = false;
     Timer? watchdog;
-    // ignore: cancel_subscriptions — отменяется в whenComplete ниже
+    // Подписка отменяется в whenComplete ниже.
+    // ignore: cancel_subscriptions
     StreamSubscription<SseEvent>? sub;
 
     void finish(_End e) {

@@ -139,8 +139,9 @@ Map<String, dynamic> reply(String id, String label) =>
 const String longLabel =
     'Очень длинная подпись кнопки быстрого ответа, которая не помещается в одну строку';
 
-Future<void> real(WidgetTester tester, [int ms = 30]) =>
-    tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+/// Время идёт на экране (fake async), реальных пауз нет.
+Future<void> elapse(WidgetTester tester, [int ms = 50]) =>
+    tester.pump(Duration(milliseconds: ms));
 
 void main() {
   group('клавиатура и безопасные зоны', () {
@@ -278,7 +279,7 @@ void main() {
         ph.PickedPhoto.memory('c.gif', gif()),
       ];
       await scr.c.pickPhotos(ph.PhotoSourceKind.gallery);
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(scr.c.pending, hasLength(2));
@@ -433,12 +434,12 @@ void main() {
         ph.PickedPhoto.memory('b.jpg', jpeg()),
       ];
       await scr.c.pickPhotos(ph.PhotoSourceKind.gallery);
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(uploads, 2);
       scr.c.sendText('не уйдёт');
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.textContaining('Не отправлено'), findsOneWidget);
@@ -449,25 +450,43 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('кнопка «Убрать фото» целиком внутри миниатюры',
+    testWidgets(
+        '«Убрать» и «Повторить» не перекрываются, обе 48 × 48 внутри полосы',
         (tester) async {
       phone(tester);
       final picker = FakePicker();
       final scr = await pumpScreen(tester,
-          picker: picker, handler: Server(mode: 'client').call);
+          picker: picker,
+          handler: Server(
+              mode: 'client',
+              uploadHandler: (req, n) => errorRes('RATE_LIMITED', 429)).call);
       picker.next = <ph.PickedPhoto>[ph.PickedPhoto.memory('a.jpg', jpeg())];
       await scr.c.pickPhotos(ph.PhotoSourceKind.gallery);
-      await real(tester);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      final tile =
+      await elapse(tester);
+      await elapse(tester);
+      expect(scr.c.pending.single.state, PendingState.failed);
+      final item =
           tester.getRect(find.byKey(const ValueKey<String>('pending:p1')));
-      final remove = tester.getRect(find.byTooltip('Убрать фото'));
-      expect(remove.size.width, greaterThanOrEqualTo(48));
-      expect(remove.size.height, greaterThanOrEqualTo(48));
-      expect(tile.contains(remove.topLeft), isTrue);
-      expect(
-          tile.contains(remove.bottomRight - const Offset(0.5, 0.5)), isTrue);
+      Rect button(String tip) => tester.getRect(
+          find.byWidgetPredicate((w) => w is IconButton && w.tooltip == tip));
+      final remove = button('Убрать фото');
+      final retry = button('Повторить загрузку');
+      for (final r in <Rect>[remove, retry]) {
+        expect(r.width, greaterThanOrEqualTo(48));
+        expect(r.height, greaterThanOrEqualTo(48));
+        expect(item.contains(r.topLeft), isTrue);
+        expect(item.contains(r.bottomRight - const Offset(0.5, 0.5)), isTrue);
+      }
+      expect(remove.overlaps(retry), isFalse);
+      // Причина сбоя видна пользователю.
+      expect(find.text(const tx.AquaChatTexts().attachRateLimited),
+          findsOneWidget);
+      // Нажатие на «Повторить» запускает повтор, а не удаляет фото.
+      await tester.tap(find.byTooltip('Повторить загрузку'));
+      await elapse(tester);
+      expect(scr.h.where('POST', '/attachments').length, greaterThan(1));
+      expect(scr.c.pending, hasLength(1));
+      await scr.close();
     });
   });
 
@@ -509,7 +528,7 @@ void main() {
       expect(original.image, isA<ResizeImage>());
       expect((original.image as ResizeImage).width, 320);
       // Пока грузится оригинал, видна миниатюра (MemoryImage).
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       final shown = tester
           .widgetList<Image>(find.descendant(
@@ -534,7 +553,7 @@ void main() {
       for (var i = 0;
           i < 40 && scr.h.where('GET', '/attachments/att_1').isEmpty;
           i++) {
-        await real(tester, 25);
+        await elapse(tester, 25);
         await tester.pump();
       }
       // Один запрос, без ожидания ошибки загрузки картинки.
@@ -542,7 +561,7 @@ void main() {
       expect(find.byKey(const ValueKey<String>('attachment:att_1')),
           findsOneWidget);
       for (var i = 0; i < 6; i++) {
-        await real(tester, 25);
+        await elapse(tester, 25);
         await tester.pump();
       }
       expect(scr.h.where('GET', '/attachments/att_1'), hasLength(1));
@@ -666,7 +685,7 @@ void main() {
             onError: onError),
       );
       final hh = scr.h;
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(hh.where('POST', '/read').map((r) => r.json['last_read_id']),
@@ -677,7 +696,7 @@ void main() {
       await tester.pump();
       hold.add(utf8.encode(
           'id: 101\nevent: message.created\ndata: {"item":${jsonEncode(feedItemJson('srv:new', eventId: 101, text: 'Новое'))}}\n\n'));
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
       expect(hh.where('POST', '/read'), hasLength(1),
@@ -687,7 +706,7 @@ void main() {
       await tester.drag(find.byType(ListView).first, const Offset(0, -4000));
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
-      await real(tester);
+      await elapse(tester);
       await tester.pump();
       expect(hh.where('POST', '/read').last.json['last_read_id'], 'srv:new');
       await scr.close();
@@ -842,7 +861,7 @@ void main() {
 
     Future<void> settle(WidgetTester tester, [int n = 6]) async {
       for (var i = 0; i < n; i++) {
-        await real(tester, 10);
+        await elapse(tester, 10);
         await tester.pump(const Duration(milliseconds: 50));
       }
     }
@@ -936,6 +955,29 @@ void main() {
       await tester.tap(find.text('Открыть чат'));
       await settle(tester);
       expect(ctrls.every((c) => c.phase == ChatPhase.ready), isTrue);
+      expect(calls[0], greaterThan(before));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('скрытая вкладка после logout открывается, когда её показали',
+        (tester) async {
+      phone(tester);
+      await startAqua(tester);
+      Widget tree(bool tab) => app(Scaffold(
+          body: TickerMode(enabled: tab, child: const AquaChatView())));
+      await tester.pumpWidget(tree(true));
+      await settle(tester);
+      final c = AquaChat.debugControllers.single;
+      expect(c.phase, ChatPhase.ready);
+      await tester.pumpWidget(tree(false));
+      await settle(tester, 2);
+      await tester.runAsync(AquaChat.logout);
+      await settle(tester, 2);
+      expect(c.phase, ChatPhase.closed);
+      final before = calls[0];
+      await tester.pumpWidget(tree(true));
+      await settle(tester);
+      expect(c.phase, ChatPhase.ready, reason: 'вкладка не висит на заготовке');
       expect(calls[0], greaterThan(before));
       await tester.pumpWidget(const SizedBox.shrink());
     });

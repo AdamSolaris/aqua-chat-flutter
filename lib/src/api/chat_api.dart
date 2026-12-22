@@ -17,6 +17,9 @@ class ChatApi {
 
   bool get unreadBlocked => _unreadBlocked;
 
+  /// Новый `startUp`: клиент мог войти в пилот, спрашиваем снова.
+  void resetUnreadBlock() => _unreadBlocked = false;
+
   Future<bool> availability() async {
     final r = await transport.send(
       'GET',

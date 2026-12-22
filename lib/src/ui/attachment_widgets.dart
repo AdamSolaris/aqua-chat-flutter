@@ -342,6 +342,10 @@ class PendingPhotosStrip extends StatelessWidget {
 
   static const double tile = 72;
 
+  /// Запас справа и сверху: область крестика (48 × 48) центрируется на углу
+  /// миниатюры и целиком остаётся в границах элемента полосы.
+  static const double _gutter = 24;
+
   @override
   Widget build(BuildContext context) {
     final scope = ChatScope.of(context);
@@ -350,23 +354,27 @@ class PendingPhotosStrip extends StatelessWidget {
     final items = controller.pending;
     final px = (tile * MediaQuery.devicePixelRatioOf(context)).round();
     return SizedBox(
-      height: tile + 12,
+      height: tile + _gutter + 12,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
         itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        separatorBuilder: (_, __) => const SizedBox(width: 0),
         itemBuilder: (ctx, i) {
           final p = items[i];
           final uploading = p.state == PendingState.uploading;
           final failed = p.state == PendingState.failed;
           return SizedBox(
             key: ValueKey<String>('pending:${p.id}'),
-            width: tile,
-            height: tile,
+            width: tile + _gutter,
+            height: tile + _gutter,
             child: Stack(
               children: <Widget>[
-                Positioned.fill(
+                Positioned(
+                  left: 0,
+                  bottom: 0,
+                  width: tile,
+                  height: tile,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: Stack(
@@ -407,23 +415,30 @@ class PendingPhotosStrip extends StatelessWidget {
                             ),
                           ),
                         if (failed)
-                          ColoredBox(
-                            color: c.background.withAlpha(190),
-                            child: Tooltip(
-                              message: texts.attachRetry,
-                              child: InkWell(
-                                onTap: () => controller.retryUpload(p.id),
-                                child: Center(
-                                  child: Icon(Icons.refresh, color: c.error),
-                                ),
-                              ),
-                            ),
-                          ),
+                          ColoredBox(color: c.background.withAlpha(190)),
                       ],
                     ),
                   ),
                 ),
-                // Кнопка 48 × 48 целиком внутри миниатюры.
+                // «Повторить» — отдельная кнопка 48 × 48 в левом нижнем углу
+                // миниатюры: не пересекается с областью крестика.
+                if (failed)
+                  Positioned(
+                    left: 0,
+                    bottom: 0,
+                    width: 48,
+                    height: 48,
+                    child: IconButton(
+                      tooltip: texts.attachRetry,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints.tightFor(width: 48, height: 48),
+                      icon: Icon(Icons.refresh, color: c.error),
+                      onPressed: () => controller.retryUpload(p.id),
+                    ),
+                  ),
+                // Крестик: область 48 × 48 у правого верхнего угла элемента,
+                // значок лежит на углу миниатюры.
                 Positioned(
                   top: 0,
                   right: 0,
@@ -433,13 +448,13 @@ class PendingPhotosStrip extends StatelessWidget {
                     tooltip:
                         uploading ? texts.attachCancel : texts.attachRemove,
                     padding: EdgeInsets.zero,
-                    alignment: Alignment.topRight,
                     constraints:
                         const BoxConstraints.tightFor(width: 48, height: 48),
                     icon: DecoratedBox(
                       decoration: BoxDecoration(
                         color: c.background,
                         shape: BoxShape.circle,
+                        border: Border.all(color: c.divider),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(3),

@@ -174,6 +174,35 @@ void main() {
       expect(tm.timeUntilRefresh(), isNot(const Duration(seconds: 60)));
     });
 
+    test('токен истёк во время паузы: провайдер не зовётся на каждый запрос',
+        () async {
+      final clock = FakeClock(start);
+      var calls = 0;
+      var fail = false;
+      final tm = TokenManager(
+        clock: clock,
+        provider: () async {
+          calls++;
+          if (fail) throw StateError('offline');
+          return makeJwt(clock.now().add(const Duration(minutes: 1)));
+        },
+      );
+      await tm.acquire();
+      clock.advance(const Duration(seconds: 40));
+      fail = true;
+      await tm.acquire(); // сбой, токен ещё жив
+      expect(calls, 2);
+      clock.advance(
+          const Duration(seconds: 25)); // токен истёк, пауза 15 с прошла
+      expect((await tm.acquire()).unavailable, isTrue);
+      expect(calls, 3);
+      // Пока идёт новая пауза, запросы провайдера не бьют.
+      for (var i = 0; i < 5; i++) {
+        expect((await tm.acquire()).unavailable, isTrue);
+      }
+      expect(calls, 3);
+    });
+
     test('null после входа тоже считается сбоем с паузой', () async {
       final clock = FakeClock(start);
       String? value = makeJwt(start.add(const Duration(minutes: 10)));

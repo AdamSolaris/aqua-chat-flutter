@@ -51,7 +51,20 @@ class PendingPhoto {
   final ValueNotifier<double> progressNotifier = ValueNotifier<double>(0);
 
   double get progress => progressNotifier.value;
-  set progress(double v) => progressNotifier.value = v;
+  set progress(double v) {
+    if (!_released) progressNotifier.value = v;
+  }
+
+  bool _released = false;
+
+  /// Фото ушло из набора (убрано, отправлено, сменился клиент): отпустить
+  /// `progressNotifier`. Повторный вызов безопасен.
+  void release() {
+    if (_released) return;
+    _released = true;
+    progressNotifier.dispose();
+  }
+
   AttachIssue? issue;
   ChatAttachment? attachment;
   UploadCancelToken cancel = UploadCancelToken();
@@ -199,7 +212,7 @@ class ChatController extends ChangeNotifier {
           locale: localeCode,
         );
         if (!_alive(gen)) return;
-        await _apply(r, silent, sentMerge: merge);
+        await _apply(r, silent, gen, sentMerge: merge);
         return;
       } on AquaChatApiException catch (e) {
         if (!_alive(gen)) return;
@@ -219,14 +232,20 @@ class ChatController extends ChangeNotifier {
     _fail(gen, const AquaChatApiException('GUEST_INVALID', 403));
   }
 
-  Future<void> _apply(OpenResponse r, bool silent, {String? sentMerge}) async {
+  Future<void> _apply(OpenResponse r, bool silent, int gen,
+      {String? sentMerge}) async {
+    // После каждого await открытие могло устареть (logout, новый startUp):
+    // тогда ни гостевой id, ни лента старой сессии не записываются.
     if (r.merged) {
       await guest.clear();
+      if (!_alive(gen)) return;
     } else if (sentMerge != null) {
       // Сервер не присоединил гостевую ленту: тот же id больше не шлём.
       guest.mergeDeclinedFor = sentMerge;
     } else if (r.isGuest && r.guestId != null && r.guestId != guest.value) {
+      if (!_alive(gen)) return;
       await guest.set(r.guestId!);
+      if (!_alive(gen)) return;
     }
     tokens.refreshHintSeconds = r.tokenRefreshHintS;
     // Гость стал клиентом (или наоборот): загруженные фото принадлежали
@@ -354,7 +373,14 @@ class ChatController extends ChangeNotifier {
     _readTimer?.cancel();
     _readTimer = null;
     _setTyping(false);
+    // Сменился клиент без `logout()` (прежняя сессия была клиентской):
+    // неотправленные реплики A не должны уйти от имени B.
+    final hadPhotos = _outgoing.values.any((o) => o.attachments.isNotEmpty);
+    if (!wipe && _opened && !isGuestMode) _forgetOutgoing();
     _dropPhotosForNewIdentity();
+    if (hadPhotos && !wipe && _opened && !isGuestMode) {
+      attachIssue = AttachIssue.lost;
+    }
     if (wipe) {
       _retryTimer?.cancel();
       _pumpTimer?.cancel();
@@ -377,6 +403,16 @@ class ChatController extends ChangeNotifier {
     phase = ChatPhase.loading;
     _notify();
     await open(silent: true);
+  }
+
+  /// Забыть реплики, ждущие отправки, вместе с их локальными копиями.
+  void _forgetOutgoing() {
+    for (final o in _outgoing.values) {
+      store.removeLocal(o.cmid);
+    }
+    _queue.clear();
+    _outgoing.clear();
+    _pumpTimer?.cancel();
   }
 
   /// Открыть чат, если он закрыт `logout()`; в остальных состояниях ничего.
@@ -500,6 +536,7 @@ class ChatController extends ChangeNotifier {
     final last = ch.lastEventId;
     if (reason == 'guest_merged') {
       await guest.clear();
+      if (_disposed || sess != _session) return;
       if (tokens.hasToken) {
         _restartChannel(ch, last);
       } else {
@@ -747,6 +784,8 @@ class ChatController extends ChangeNotifier {
       if (_disposed || p.cancel.isCancelled) return;
       p.state = PendingState.failed;
       p.issue = attachIssueFor(e);
+      // Причину видно над полем ввода; повтор или удаление фото её убирают.
+      attachIssue = p.issue;
       if (e.status == 426) _handleError(e);
       _notify();
     } catch (e) {
@@ -754,6 +793,7 @@ class ChatController extends ChangeNotifier {
       if (_disposed || p.cancel.isCancelled) return;
       p.state = PendingState.failed;
       p.issue = AttachIssue.failed;
+      attachIssue = p.issue;
       _notify();
     }
   }
@@ -786,7 +826,7 @@ class ChatController extends ChangeNotifier {
     final i = pending.indexWhere((p) => p.id == id);
     if (i < 0) return;
     pending[i].cancel.cancel();
-    pending.removeAt(i);
+    pending.removeAt(i).release();
     attachIssue = null;
     _notify();
   }
@@ -805,6 +845,7 @@ class ChatController extends ChangeNotifier {
   void _dropPending() {
     for (final p in pending) {
       p.cancel.cancel();
+      p.release();
     }
     pending.clear();
     attachIssue = null;
@@ -829,6 +870,9 @@ class ChatController extends ChangeNotifier {
       return false;
     }
     final atts = <ChatAttachment>[for (final p in pending) p.attachment!];
+    for (final p in pending) {
+      p.release();
+    }
     pending.clear();
     attachIssue = null;
     _enqueue(_Outgoing(uuidV4(), t, 'photo', null, atts), t);
@@ -1024,15 +1068,15 @@ class ChatController extends ChangeNotifier {
     }
   }
 
-  /// Что отмечать прочитанным: новейший элемент не клиента с настоящим
-  /// серверным идентификатором (`p_` — собственная реплика, `a_` — запасной
-  /// ответ, которого нет в хранилище). Отклонённый сервером (422) не повторяем.
+  /// Что отмечать прочитанным: новейший элемент не клиента, не временный `p_`
+  /// (собственная реплика). Запасной `a_` сервер принимает, если знает его;
+  /// неизвестный даёт 422, и такой идентификатор больше не повторяется.
   FeedItem? _readTarget() {
     final items = store.items;
     for (var i = items.length - 1; i >= 0; i--) {
       final it = items[i];
       if (it.isLocal || it.isClient) continue;
-      if (it.id.startsWith('p_') || it.id.startsWith('a_')) continue;
+      if (it.id.startsWith('p_')) continue;
       return _rejectedReads.contains(it.id) ? null : it;
     }
     return null;
