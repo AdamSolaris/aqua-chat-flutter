@@ -23,10 +23,11 @@ String _b64(Object o) =>
     base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
 
 /// JWT без настоящей подписи: пакет читает только `exp`.
-String makeJwt(DateTime exp, {String tag = 'a'}) =>
+String makeJwt(DateTime exp, {String tag = 'a', String? id}) =>
     '${_b64({'alg': 'ES256'})}.${_b64({
           'exp': exp.millisecondsSinceEpoch ~/ 1000,
-          'tag': tag
+          'tag': tag,
+          if (id != null) 'id': id,
         })}.sig$tag';
 
 /// Запрос, как его увидел сервер.

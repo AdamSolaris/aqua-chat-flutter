@@ -23,6 +23,9 @@ import 'package:http/http.dart' as http;
 import 'helpers.dart';
 import 'photos_test.dart' show FakePicker, attRes, jpeg;
 
+String jwt2(String id) =>
+    makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: id, id: id);
+
 String jwt([String tag = 'a']) =>
     makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: tag);
 
@@ -436,25 +439,41 @@ void main() {
       c.dispose();
     });
 
-    test('422: идентификатор запоминается и больше не повторяется', () {
+    test('422 по a_: идентификатор не повторяется, отмечается более старый',
+        () {
       fakeAsync((fa) {
-        final h = readHarness(<Map<String, dynamic>>[
-          feedItemJson('a_unknown', eventId: 1),
-        ], status: 422);
+        final h = Harness(handler: (req) {
+          if (req.path.endsWith('/open')) {
+            return jsonRes(openJson(items: <Map<String, dynamic>>[
+              feedItemJson('a:1', eventId: 1),
+              feedItemJson('a_unknown', eventId: 2),
+            ]));
+          }
+          if (req.path.endsWith('/read')) {
+            return req.json['last_read_id'] == 'a_unknown'
+                ? errorRes('VALIDATION_FAILED', 422)
+                : jsonRes(<String, dynamic>{'unread_count': 0});
+          }
+          return jsonRes(<String, dynamic>{});
+        });
         final c = ctl(h);
         unawaited(c.open());
         fa.flushMicrotasks();
         c.noteLastVisible();
         fa.flushMicrotasks();
-        expect(h.where('POST', '/read'), hasLength(1));
-        // Прежняя логика повторяла запрос через 2 с.
+        List<dynamic> ids() => h
+            .where('POST', '/read')
+            .map((r) => r.json['last_read_id'])
+            .toList();
+        expect(ids(), <dynamic>['a_unknown']);
+        c.noteLastVisible();
+        fa.elapse(const Duration(seconds: 3));
+        fa.flushMicrotasks();
+        expect(ids(), <dynamic>['a_unknown', 'a:1']);
         c.noteLastVisible();
         fa.elapse(const Duration(seconds: 5));
         fa.flushMicrotasks();
-        c.noteLastVisible();
-        fa.elapse(const Duration(seconds: 5));
-        fa.flushMicrotasks();
-        expect(h.where('POST', '/read'), hasLength(1));
+        expect(ids(), hasLength(2));
         c.dispose();
       });
     });
@@ -949,35 +968,79 @@ void main() {
       }
     });
 
-    test('смена клиента без logout: реплики A не уходят от имени B', () async {
-      var failPost = true;
+    /// Клиентский стенд: первый POST падает (503), потом уходят.
+    ({Harness h, List<bool> fail, List<String> who}) clientRig() {
+      final fail = <bool>[true];
+      final who = <String>['A'];
       final h = Harness(
-        tokenProvider: () async => jwt(),
+        tokenProvider: () async => jwt2(who[0]),
         handler: (req) {
-          if (req.path.endsWith('/open')) return jsonRes(openJson());
+          if (req.path.endsWith('/open')) {
+            return jsonRes(openJson(
+                mode: who[0] == 'guest' ? 'guest' : 'client',
+                guestId: who[0] == 'guest' ? 'g_1' : null));
+          }
           if (req.method == 'POST' && req.path.endsWith('/messages')) {
-            return failPost
-                ? errorRes('SERVICE_UNAVAILABLE', 503)
-                : postOk(req);
+            return fail[0] ? errorRes('SERVICE_UNAVAILABLE', 503) : postOk(req);
           }
           return jsonRes(<String, dynamic>{});
         },
       );
-      final c = ctl(h);
+      return (h: h, fail: fail, who: who);
+    }
+
+    test('повторный startUp того же клиента: неотправленный текст уходит',
+        () async {
+      final r = clientRig();
+      final c = ctl(r.h);
+      await c.open();
+      c.sendText('мой текст');
+      await waitFor(() => r.h.where('POST', '/messages').isNotEmpty);
+      r.h.tokens.replaceProvider(() async => jwt2('A'));
+      await c.restart();
+      r.fail[0] = false;
+      await waitFor(() => c.store.items.any((e) => !e.isLocal));
+      expect(c.attachIssue, isNull);
+      expect(c.store.items.single.message!.text, 'мой текст');
+      c.dispose();
+    });
+
+    test('смена клиента A → B: очередь сброшена, пользователь уведомлён',
+        () async {
+      final r = clientRig();
+      final c = ctl(r.h);
       await c.open();
       c.sendText('секрет клиента A');
-      await waitFor(() => h.where('POST', '/messages').isNotEmpty);
-      // Повторный startUp для другого клиента (провайдер заменён).
-      h.tokens.replaceProvider(() async => jwt('b'));
+      await waitFor(() => r.h.where('POST', '/messages').isNotEmpty);
+      final posts = r.h.where('POST', '/messages').length;
+      r.who[0] = 'B';
+      r.h.tokens.replaceProvider(() async => jwt2('B'));
       await c.restart();
-      failPost = false;
+      r.fail[0] = false;
       await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(c.store.items.where((e) => e.isLocal), isEmpty);
+      expect(c.attachIssue, AttachIssue.discarded);
       expect(c.store.items, isEmpty);
-      final texts =
-          h.where('POST', '/messages').skip(1).map((r) => r.json['text']);
-      expect(texts.where((t) => t == 'секрет клиента A'), isEmpty,
-          reason: 'после смены клиента реплика A не отправляется');
+      expect(r.h.where('POST', '/messages').length, posts,
+          reason: 'текст A не отправлялся после смены клиента');
+      c.dispose();
+    });
+
+    test('клиент → гость: очередь сброшена, провайдер вернул null сразу',
+        () async {
+      final r = clientRig();
+      final c = ctl(r.h);
+      await c.open();
+      c.sendText('текст клиента');
+      await waitFor(() => r.h.where('POST', '/messages').isNotEmpty);
+      final posts = r.h.where('POST', '/messages').length;
+      r.who[0] = 'guest';
+      r.h.tokens.replaceProvider(() async => null);
+      await c.restart();
+      r.fail[0] = false;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(c.isGuestMode, isTrue);
+      expect(c.attachIssue, AttachIssue.discarded);
+      expect(r.h.where('POST', '/messages').length, posts);
       c.dispose();
     });
 
@@ -998,6 +1061,32 @@ void main() {
       expect(c.attachIssue, AttachIssue.rateLimited);
       c.removePending(c.pending.single.id);
       expect(c.attachIssue, isNull);
+      c.dispose();
+    });
+
+    test('удаление фото оставляет причину сбоя другого фото', () async {
+      var n = 0;
+      final h = Harness(handler: (req) {
+        if (req.path.endsWith('/open')) return jsonRes(openJson());
+        if (req.path.endsWith('/attachments')) {
+          return ++n == 1 ? errorRes('RATE_LIMITED', 429) : attRes('att-$n');
+        }
+        return jsonRes(<String, dynamic>{});
+      });
+      final picker = FakePicker();
+      final c = ctl(h, picker: picker);
+      await c.open();
+      picker.next = <PickedPhoto>[
+        PickedPhoto.memory('a', jpeg()),
+        PickedPhoto.memory('b', jpeg()),
+      ];
+      await c.pickPhotos(PhotoSourceKind.gallery);
+      await waitFor(() =>
+          c.pending.length == 2 &&
+          c.pending.every((p) => p.state != PendingState.uploading));
+      final ok = c.pending.firstWhere((p) => p.state == PendingState.uploaded);
+      c.removePending(ok.id);
+      expect(c.attachIssue, AttachIssue.rateLimited);
       c.dispose();
     });
 

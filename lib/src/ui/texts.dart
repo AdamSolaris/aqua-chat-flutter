@@ -54,6 +54,8 @@ class AquaChatTexts {
     this.attachLost = 'Фото не отправлено. Прикрепите его заново.',
     this.textTooLong = 'Сообщение длиннее {count} символов. Сократите текст.',
     this.loading = 'Загрузка чата',
+    this.outgoingDiscarded =
+        'Неотправленные сообщения удалены: вы сменили аккаунт.',
   });
 
   final String title;
@@ -118,6 +120,9 @@ class AquaChatTexts {
   /// В тексте `{count}` заменяется на предел длины сообщения.
   final String textTooLong;
 
+  /// Показывается, когда при смене клиента удалены неотправленные сообщения.
+  final String outgoingDiscarded;
+
   /// Подпись состояния «открываем чат» для чтеца экрана.
   final String loading;
 
@@ -153,6 +158,8 @@ class AquaChatTexts {
         return attachLost;
       case AttachIssue.textTooLong:
         return textTooLong.replaceAll('{count}', '$maxText');
+      case AttachIssue.discarded:
+        return outgoingDiscarded;
     }
   }
 }

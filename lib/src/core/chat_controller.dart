@@ -134,6 +134,13 @@ class ChatController extends ChangeNotifier {
   /// начатые в прошлой сессии, отбрасываются.
   int _session = 0;
   bool _opened = false;
+
+  /// Кто был в чате по последнему открытию: `guest` или `client:<id>`.
+  String? _identity;
+
+  /// После `restart()` отправка стоит, пока новое открытие не покажет, тот же
+  /// это клиент или другой.
+  bool _awaitIdentity = false;
   bool _disposed = false;
   RealtimeChannel? _channel;
   Timer? _retryTimer;
@@ -250,7 +257,22 @@ class ChatController extends ChangeNotifier {
     tokens.refreshHintSeconds = r.tokenRefreshHintS;
     // Гость стал клиентом (или наоборот): загруженные фото принадлежали
     // прежнему клиенту, их идентификаторы больше не годятся.
-    if (_opened && isGuestMode != r.isGuest) _dropPhotosForNewIdentity();
+    final newId =
+        r.isGuest ? 'guest' : 'client:${tokens.currentClientId ?? ''}';
+    final prevId = _identity;
+    // Реальная смена: клиент A → клиент B или клиент → гость. Гость → клиент
+    // и тот же клиент (повторный startUp) очередь сохраняют.
+    final switched = prevId != null && prevId != newId && prevId != 'guest';
+    if (switched) {
+      final hadText = _outgoing.isNotEmpty;
+      _forgetOutgoing();
+      _dropPhotosForNewIdentity();
+      if (hadText) attachIssue = AttachIssue.discarded;
+    } else if (_opened && isGuestMode != r.isGuest) {
+      _dropPhotosForNewIdentity();
+    }
+    _identity = newId;
+    _awaitIdentity = false;
     _opened = true;
     final locals = store.items.where((e) => e.isLocal).toList();
     store.clear();
@@ -373,15 +395,11 @@ class ChatController extends ChangeNotifier {
     _readTimer?.cancel();
     _readTimer = null;
     _setTyping(false);
-    // Сменился клиент без `logout()` (прежняя сессия была клиентской):
-    // неотправленные реплики A не должны уйти от имени B.
-    final hadPhotos = _outgoing.values.any((o) => o.attachments.isNotEmpty);
-    if (!wipe && _opened && !isGuestMode) _forgetOutgoing();
-    _dropPhotosForNewIdentity();
-    if (hadPhotos && !wipe && _opened && !isGuestMode) {
-      attachIssue = AttachIssue.lost;
-    }
+    // Без `logout()` неизвестно, тот же это клиент или другой: отправка ждёт
+    // нового открытия, `_apply` сравнит клиента и решит судьбу очереди.
+    if (!wipe) _awaitIdentity = true;
     if (wipe) {
+      _dropPhotosForNewIdentity();
       _retryTimer?.cancel();
       _pumpTimer?.cancel();
       _channel?.stop();
@@ -396,6 +414,8 @@ class ChatController extends ChangeNotifier {
       _rejectedReads.clear();
       attachIssue = null;
       _opened = false;
+      _identity = null;
+      _awaitIdentity = false;
       phase = ChatPhase.closed;
       _notify();
       return;
@@ -827,7 +847,11 @@ class ChatController extends ChangeNotifier {
     if (i < 0) return;
     pending[i].cancel.cancel();
     pending.removeAt(i).release();
-    attachIssue = null;
+    // Остались неудавшиеся фото: их причина по-прежнему видна.
+    attachIssue = pending
+        .where((p) => p.state == PendingState.failed)
+        .map((p) => p.issue)
+        .firstOrNull;
     _notify();
   }
 
@@ -946,11 +970,12 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> _pump() async {
-    if (_pumping || _disposed || phase == ChatPhase.updateRequired) return;
+    if (_pumping || _disposed || _awaitIdentity) return;
+    if (phase == ChatPhase.updateRequired) return;
     _pumping = true;
     _pumpTimer?.cancel();
     try {
-      while (_queue.isNotEmpty && !_disposed) {
+      while (_queue.isNotEmpty && !_disposed && !_awaitIdentity) {
         final o = _queue.first;
         final sess = _session;
         _setState(o.cmid, SendState.sending);
@@ -1077,7 +1102,9 @@ class ChatController extends ChangeNotifier {
       final it = items[i];
       if (it.isLocal || it.isClient) continue;
       if (it.id.startsWith('p_')) continue;
-      return _rejectedReads.contains(it.id) ? null : it;
+      // Отклонённый сервером пропускаем и берём следующий, более старый.
+      if (_rejectedReads.contains(it.id)) continue;
+      return it;
     }
     return null;
   }

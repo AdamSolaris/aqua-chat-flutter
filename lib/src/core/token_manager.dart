@@ -22,24 +22,37 @@ class TokenResult {
   bool get isGuest => token == null && !unavailable;
 }
 
-/// Читает `exp` (секунды Unix) из полезной нагрузки JWT без проверки подписи.
-DateTime? jwtExpiry(String token) {
+Map<dynamic, dynamic>? _jwtPayload(String token) {
   try {
     final parts = token.split('.');
     if (parts.length < 2) return null;
     final payload =
         utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
     final json = jsonDecode(payload);
-    if (json is Map && json['exp'] is num) {
-      return DateTime.fromMillisecondsSinceEpoch(
-        (json['exp'] as num).toInt() * 1000,
-        isUtc: true,
-      );
-    }
+    return json is Map ? json : null;
   } catch (_) {
-    // Нечитаемый токен: срок неизвестен, обновляем только по отказу сервера.
+    // Нечитаемый токен: срок и клиент неизвестны.
+    return null;
+  }
+}
+
+/// Читает `exp` (секунды Unix) из полезной нагрузки JWT без проверки подписи.
+DateTime? jwtExpiry(String token) {
+  final json = _jwtPayload(token);
+  if (json != null && json['exp'] is num) {
+    return DateTime.fromMillisecondsSinceEpoch(
+      (json['exp'] as num).toInt() * 1000,
+      isUtc: true,
+    );
   }
   return null;
+}
+
+/// Идентификатор клиента (клейм `id`) из токена чата без проверки подписи;
+/// нужен только чтобы отличить смену клиента от повторного входа того же.
+String? jwtClientId(String token) {
+  final v = _jwtPayload(token)?['id'];
+  return v is String && v.isNotEmpty ? v : null;
 }
 
 /// Токен чата. Только в памяти, никуда не пишется и не логируется.
@@ -70,6 +83,7 @@ class TokenManager {
   DateTime? _exp;
   DateTime? _fetchedAt;
   bool _hadToken = false;
+  bool _providerReplaced = false;
   Future<TokenResult>? _inflight;
 
   /// Номер сессии: растёт при `logout()` и смене провайдера. Результат
@@ -89,7 +103,9 @@ class TokenManager {
   void replaceProvider(Future<String?> Function() provider) {
     _provider = provider;
     _generation++;
-    _hadToken = false;
+    // `_hadToken` сохраняется: первый ответ нового провайдера решает, это тот
+    // же клиент (токен, а позже `null` — сбой) или выход (`null` сразу — гость).
+    _providerReplaced = true;
     _token = null;
     _exp = null;
     _fetchedAt = null;
@@ -112,6 +128,12 @@ class TokenManager {
 
   /// Текущий токен (для сравнения, не для журнала).
   String? get currentToken => _token;
+
+  /// Клиент текущего токена (клейм `id`), `null` — токена нет или клейма нет.
+  String? get currentClientId {
+    final t = _token;
+    return t == null ? null : jwtClientId(t);
+  }
 
   void _resetFailures() {
     _failures = 0;
@@ -218,6 +240,11 @@ class TokenManager {
     }
     // `logout()` или новый провайдер за время запроса: результат чужой.
     if (gen != _generation) return const TokenResult.unavailable();
+    if (_providerReplaced) {
+      _providerReplaced = false;
+      // Новый провайдер сразу отвечает `null`: клиент вышел, это гость.
+      if (t == null || t.isEmpty) _hadToken = false;
+    }
     if (t == null || t.isEmpty) {
       if (_hadToken) {
         _log.d('tokenProvider returned null after sign-in');
