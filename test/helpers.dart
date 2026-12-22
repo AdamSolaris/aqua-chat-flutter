@@ -19,11 +19,15 @@ class FakeClock extends Clock {
   void advance(Duration d) => t = t.add(d);
 }
 
-String _b64(Object o) => base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
+String _b64(Object o) =>
+    base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
 
 /// JWT без настоящей подписи: пакет читает только `exp`.
 String makeJwt(DateTime exp, {String tag = 'a'}) =>
-    '${_b64({'alg': 'ES256'})}.${_b64({'exp': exp.millisecondsSinceEpoch ~/ 1000, 'tag': tag})}.sig$tag';
+    '${_b64({'alg': 'ES256'})}.${_b64({
+          'exp': exp.millisecondsSinceEpoch ~/ 1000,
+          'tag': tag
+        })}.sig$tag';
 
 /// Запрос, как его увидел сервер.
 class Req {
@@ -34,11 +38,13 @@ class Req {
   final String body;
 
   String get path => url.path;
-  Map<String, dynamic> get json =>
-      body.isEmpty ? <String, dynamic>{} : jsonDecode(body) as Map<String, dynamic>;
+  Map<String, dynamic> get json => body.isEmpty
+      ? <String, dynamic>{}
+      : jsonDecode(body) as Map<String, dynamic>;
 }
 
-http.StreamedResponse jsonRes(Object body, [int status = 200, Map<String, String>? headers]) {
+http.StreamedResponse jsonRes(Object body,
+    [int status = 200, Map<String, String>? headers]) {
   return http.StreamedResponse(
     Stream<List<int>>.value(utf8.encode(jsonEncode(body))),
     status,
@@ -49,9 +55,14 @@ http.StreamedResponse jsonRes(Object body, [int status = 200, Map<String, String
   );
 }
 
-http.StreamedResponse errorRes(String code, int status, [Map<String, String>? headers]) =>
+http.StreamedResponse errorRes(String code, int status,
+        [Map<String, String>? headers]) =>
     jsonRes(<String, dynamic>{
-      'error': <String, dynamic>{'code': code, 'message': 'm', 'request_id': 'r'},
+      'error': <String, dynamic>{
+        'code': code,
+        'message': 'm',
+        'request_id': 'r'
+      },
     }, status, headers);
 
 Map<String, dynamic> feedItemJson(
@@ -119,7 +130,8 @@ class Harness {
         log = AquaLog(enabled: logLines != null, sink: logLines?.add) {
     client = MockClient.streaming((request, bodyStream) async {
       final body = await bodyStream.bytesToString();
-      final req = Req(request.method, request.url, Map<String, String>.from(request.headers), body);
+      final req = Req(request.method, request.url,
+          Map<String, String>.from(request.headers), body);
       requests.add(req);
       return handler(req);
     });
@@ -157,7 +169,8 @@ class Harness {
       requests.where((r) => r.method == method && r.path.endsWith(path));
 }
 
-Future<void> waitFor(bool Function() cond, {Duration timeout = const Duration(seconds: 5)}) async {
+Future<void> waitFor(bool Function() cond,
+    {Duration timeout = const Duration(seconds: 5)}) async {
   final sw = Stopwatch()..start();
   while (!cond()) {
     if (sw.elapsed > timeout) throw TimeoutException('waitFor timed out');

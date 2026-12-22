@@ -20,7 +20,8 @@ void main() {
       clock: clock,
       provider: () async {
         calls++;
-        return makeJwt(clock.now().add(const Duration(minutes: 10)), tag: '$calls');
+        return makeJwt(clock.now().add(const Duration(minutes: 10)),
+            tag: '$calls');
       },
     );
     final first = await tm.acquire();
@@ -49,7 +50,8 @@ void main() {
     final old = (await tm.acquire()).token;
     expect(calls, 1);
     final results = await Future.wait(
-      List<Future<TokenResult>>.generate(5, (_) => tm.refreshAfterRejection(old)),
+      List<Future<TokenResult>>.generate(
+          5, (_) => tm.refreshAfterRejection(old)),
     );
     expect(calls, 2);
     expect(results.map((r) => r.token).toSet(), hasLength(1));
@@ -71,7 +73,9 @@ void main() {
     expect(ok.unavailable, isFalse);
   });
 
-  test('null без токена до этого: гость; null после входа: недоступен до logout', () async {
+  test(
+      'null без токена до этого: гость; null после входа: недоступен до logout',
+      () async {
     String? value;
     final tm = TokenManager(provider: () async => value);
     expect((await tm.acquire()).isGuest, isTrue);

@@ -71,7 +71,8 @@ List<MdBlock> parseMarkdown(String text) {
       blocks.add(MdBlock(parseInline(bullet.group(1)!), bullet: '•'));
     } else if (number != null) {
       flush();
-      blocks.add(MdBlock(parseInline(number.group(2)!), bullet: '${number.group(1)}.'));
+      blocks.add(MdBlock(parseInline(number.group(2)!),
+          bullet: '${number.group(1)}.'));
     } else {
       para.add(raw);
     }
@@ -126,7 +127,9 @@ class _MarkdownTextState extends State<MarkdownText> {
                     color: widget.linkColor,
                     decoration: TextDecoration.underline,
                   )
-                : (s.bold ? const TextStyle(fontWeight: FontWeight.bold) : null),
+                : (s.bold
+                    ? const TextStyle(fontWeight: FontWeight.bold)
+                    : null),
             recognizer: s.url == null ? null : _recognizer(s.url!),
           ),
       ],
@@ -161,7 +164,8 @@ class _MarkdownTextState extends State<MarkdownText> {
                         child: Text(blocks[i].bullet!, style: widget.style),
                       ),
                       Expanded(
-                        child: Text.rich(_span(blocks[i].segs), style: widget.style),
+                        child: Text.rich(_span(blocks[i].segs),
+                            style: widget.style),
                       ),
                     ],
                   ),

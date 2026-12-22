@@ -42,12 +42,16 @@ Future<_Setup> pumpChat(
   final links = <AquaChatLink>[];
   final h = Harness(handler: (req) {
     if (req.path.endsWith('/open')) {
-      return jsonRes(openJson(mode: 'guest', guestId: 'g_1', items: items, start: start));
+      return jsonRes(
+          openJson(mode: 'guest', guestId: 'g_1', items: items, start: start));
     }
     if (req.path.endsWith('/messages') && req.method == 'POST') {
       return jsonRes(<String, dynamic>{
         'item': feedItemJson('srv:new',
-            eventId: 99, role: 'client', text: 'x', cmid: req.json['client_message_id'] as String),
+            eventId: 99,
+            role: 'client',
+            text: (req.json['text'] as String?) ?? 'x',
+            cmid: req.json['client_message_id'] as String),
       }, 202);
     }
     return jsonRes(<String, dynamic>{'unread_count': 0});
@@ -86,18 +90,30 @@ Future<_Setup> pumpChat(
 }
 
 void main() {
-  testWidgets('ответ «по какому заказу?» с карточкой и двумя кнопками рисуется', (tester) async {
+  testWidgets('ответ «по какому заказу?» с карточкой и двумя кнопками рисуется',
+      (tester) async {
     final s = await pumpChat(tester, <Map<String, dynamic>>[
       feedItemJson('a:1',
           eventId: 1,
           text: 'Подскажите, пожалуйста, по какому заказу вопрос?',
-          cards: <Map<String, dynamic>>[card('ORD-984120', 'Заказ №984120 на сегодня')],
+          cards: <Map<String, dynamic>>[
+            card('ORD-984120', 'Заказ №984120 на сегодня')
+          ],
           quickReplies: <Map<String, dynamic>>[
-            <String, dynamic>{'id': 'other_order', 'label': 'Другой заказ', 'payload': 'Другой заказ'},
-            <String, dynamic>{'id': 'no_order', 'label': 'Не про заказ', 'payload': 'Не про заказ'},
+            <String, dynamic>{
+              'id': 'other_order',
+              'label': 'Другой заказ',
+              'payload': 'Другой заказ'
+            },
+            <String, dynamic>{
+              'id': 'no_order',
+              'label': 'Не про заказ',
+              'payload': 'Не про заказ'
+            },
           ]),
     ]);
-    expect(find.text('Подскажите, пожалуйста, по какому заказу вопрос?'), findsOneWidget);
+    expect(find.text('Подскажите, пожалуйста, по какому заказу вопрос?'),
+        findsOneWidget);
     expect(find.text('Заказ №984120 на сегодня'), findsOneWidget);
     expect(find.text('В пути'), findsOneWidget);
     expect(find.text('Другой заказ'), findsOneWidget);
@@ -108,19 +124,30 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('Не про заказ'), findsNothing);
-    expect(s.h.where('POST', '/messages').single.json['reply_to']['kind'], 'quick_reply');
+    expect(s.h.where('POST', '/messages').single.json['reply_to']['kind'],
+        'quick_reply');
   });
 
-  testWidgets('у старых сообщений кнопки скрыты, карточки неактивны, переходы живы', (tester) async {
+  testWidgets(
+      'у старых сообщений кнопки скрыты, карточки неактивны, переходы живы',
+      (tester) async {
     final s = await pumpChat(tester, <Map<String, dynamic>>[
       feedItemJson('a:1',
           eventId: 1,
           text: 'Старый вопрос',
-          cards: <Map<String, dynamic>>[card('ORD-1', 'Старая карточка')],
-          quickReplies: <Map<String, dynamic>>[
-            <String, dynamic>{'id': 'q', 'label': 'Старая кнопка', 'payload': 'p'},
+          cards: <Map<String, dynamic>>[
+            card('ORD-1', 'Старая карточка')
           ],
-          actions: <Map<String, dynamic>>[openAction('Открыть заказ')]),
+          quickReplies: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'q',
+              'label': 'Старая кнопка',
+              'payload': 'p'
+            },
+          ],
+          actions: <Map<String, dynamic>>[
+            openAction('Открыть заказ')
+          ]),
       feedItemJson('c:1', eventId: 2, role: 'client', text: 'Отвечаю'),
       feedItemJson('a:2', eventId: 3, text: 'Новый ответ'),
     ]);
@@ -142,8 +169,18 @@ void main() {
       <Map<String, dynamic>>[
         feedItemJson('a:1', actions: <Map<String, dynamic>>[
           openAction('Открыть заказ'),
-          <String, dynamic>{'id': 'p', 'type': 'phone', 'label': 'Позвонить', 'target': '+78001234567'},
-          <String, dynamic>{'id': 'z', 'type': 'hologram', 'label': 'Неизвестное', 'target': 'x'},
+          <String, dynamic>{
+            'id': 'p',
+            'type': 'phone',
+            'label': 'Позвонить',
+            'target': '+78001234567'
+          },
+          <String, dynamic>{
+            'id': 'z',
+            'type': 'hologram',
+            'label': 'Неизвестное',
+            'target': 'x'
+          },
         ]),
       ],
       withOnLink: false,
@@ -155,24 +192,40 @@ void main() {
 
   testWidgets('HTML показан текстом, не исполняется', (tester) async {
     await pumpChat(tester, <Map<String, dynamic>>[
-      feedItemJson('a:1', text: '<b>Привет</b> <a href="javascript:x">ссылка</a>'),
+      feedItemJson('a:1',
+          text: '<b>Привет</b> <a href="javascript:x">ссылка</a>'),
     ]);
-    expect(find.text('<b>Привет</b> <a href="javascript:x">ссылка</a>'), findsOneWidget);
+    expect(find.text('<b>Привет</b> <a href="javascript:x">ссылка</a>'),
+        findsOneWidget);
   });
 
-  testWidgets('плашка статуса, неизвестный вид плашки игнорируется, передача специалисту', (tester) async {
+  testWidgets(
+      'плашка статуса, неизвестный вид плашки игнорируется, передача специалисту',
+      (tester) async {
     final banner = feedItemJson('b:1', text: '')
       ..['message'] = null
-      ..['status_banner'] = <String, dynamic>{'type': 'warning', 'text': 'Курьер задерживается'};
+      ..['status_banner'] = <String, dynamic>{
+        'type': 'warning',
+        'text': 'Курьер задерживается'
+      };
     final unknown = feedItemJson('b:2', text: '')
       ..['message'] = null
-      ..['status_banner'] = <String, dynamic>{'type': 'sparkle', 'text': 'Не рисуется'};
-    await pumpChat(tester, <Map<String, dynamic>>[banner, unknown, feedItemJson('a:1', eventId: 5, text: 'Ок')]);
+      ..['status_banner'] = <String, dynamic>{
+        'type': 'sparkle',
+        'text': 'Не рисуется'
+      };
+    await pumpChat(tester, <Map<String, dynamic>>[
+      banner,
+      unknown,
+      feedItemJson('a:1', eventId: 5, text: 'Ок')
+    ]);
     expect(find.text('Курьер задерживается'), findsOneWidget);
     expect(find.text('Не рисуется'), findsNothing);
   });
 
-  testWidgets('состояние «Чат временно недоступен» с контактами и без технических кодов', (tester) async {
+  testWidgets(
+      'состояние «Чат временно недоступен» с контактами и без технических кодов',
+      (tester) async {
     final h = Harness(handler: (req) => errorRes('SERVICE_UNAVAILABLE', 503));
     final c = ChatController(
       api: h.api,
@@ -202,7 +255,8 @@ void main() {
     c.dispose();
   });
 
-  testWidgets('426: «Обновите приложение», кнопка только с onLink', (tester) async {
+  testWidgets('426: «Обновите приложение», кнопка только с onLink',
+      (tester) async {
     final h = Harness(handler: (req) => errorRes('SDK_UNSUPPORTED', 426));
     final c = ChatController(
       api: h.api,
@@ -237,8 +291,10 @@ void main() {
     c.dispose();
   });
 
-  testWidgets('поле ввода: отправка по кнопке, кнопка «Прикрепить» скрыта', (tester) async {
-    final s = await pumpChat(tester, <Map<String, dynamic>>[feedItemJson('a:1', eventId: 1)]);
+  testWidgets('поле ввода: отправка по кнопке, кнопка «Прикрепить» скрыта',
+      (tester) async {
+    final s = await pumpChat(
+        tester, <Map<String, dynamic>>[feedItemJson('a:1', eventId: 1)]);
     expect(find.byIcon(Icons.attach_file), findsNothing);
     await tester.enterText(find.byType(TextField), 'Где мой заказ?');
     await tester.pump();
@@ -251,16 +307,17 @@ void main() {
     expect(find.text('Где мой заказ?'), findsOneWidget);
   });
 
-  testWidgets('у интерактивных элементов есть семантические подписи', (tester) async {
+  testWidgets('у интерактивных элементов есть семантические подписи',
+      (tester) async {
     final handle = tester.ensureSemantics();
     await pumpChat(tester, <Map<String, dynamic>>[
-      feedItemJson('a:1',
-          eventId: 1,
-          cards: <Map<String, dynamic>>[card('ORD-1', 'Заказ №1')],
-          quickReplies: <Map<String, dynamic>>[
-            <String, dynamic>{'id': 'q', 'label': 'Другой заказ', 'payload': 'p'},
-          ],
-          actions: <Map<String, dynamic>>[openAction('Открыть заказ')]),
+      feedItemJson('a:1', eventId: 1, cards: <Map<String, dynamic>>[
+        card('ORD-1', 'Заказ №1')
+      ], quickReplies: <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'q', 'label': 'Другой заказ', 'payload': 'p'},
+      ], actions: <Map<String, dynamic>>[
+        openAction('Открыть заказ')
+      ]),
     ]);
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     handle.dispose();

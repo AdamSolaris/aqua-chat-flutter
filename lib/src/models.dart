@@ -134,7 +134,8 @@ class CardItem {
 }
 
 class QuickReply {
-  const QuickReply({required this.id, required this.label, required this.payload});
+  const QuickReply(
+      {required this.id, required this.label, required this.payload});
   final String id;
   final String label;
   final String payload;
@@ -299,7 +300,8 @@ class FeedItem {
 }
 
 class HandoffState {
-  const HandoffState({required this.status, this.afterHours = false, this.opensAt});
+  const HandoffState(
+      {required this.status, this.afterHours = false, this.opensAt});
 
   /// `waiting` | `in_progress` | `returned` | `resolved`
   final String status;

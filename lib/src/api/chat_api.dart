@@ -31,7 +31,8 @@ class ChatApi {
   }
 
   /// Страница истории: элементы от новых к старым и курсор следующей.
-  Future<({List<FeedItem> items, String? next})> messages({String? before}) async {
+  Future<({List<FeedItem> items, String? next})> messages(
+      {String? before}) async {
     final r = await transport.send('GET', '/messages', query: <String, String>{
       'limit': '50',
       if (before != null) 'before': before,

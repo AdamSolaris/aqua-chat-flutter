@@ -108,7 +108,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final cfg = widget.config;
-    final colors = cfg.theme.colorsFor(MediaQuery.platformBrightnessOf(context));
+    final colors =
+        cfg.theme.colorsFor(MediaQuery.platformBrightnessOf(context));
     final body = ChatScope(
       controller: _c,
       config: cfg,
@@ -154,7 +155,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final reversed = items.reversed.toList();
     final now = DateTime.now();
 
-    final showStart = !_c.typing && _c.startReplies.isNotEmpty && active == null &&
+    final showStart = !_c.typing &&
+        _c.startReplies.isNotEmpty &&
+        active == null &&
         (items.isEmpty || !items.last.isClient);
 
     WidgetsBinding.instance.addPostFrameCallback((_) => _c.noteLastVisible());
@@ -172,11 +175,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   // +1: хвост со «Печатает…» и пустым приветствием.
                   itemCount: reversed.length + 1 + (_c.loadingOlder ? 1 : 0),
                   itemBuilder: (ctx, i) {
-                    if (i == 0) return _Footer(controller: _c, empty: items.isEmpty);
+                    if (i == 0)
+                      return _Footer(controller: _c, empty: items.isEmpty);
                     if (i > reversed.length) {
                       return const Padding(
                         padding: EdgeInsets.all(12),
-                        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                        child: Center(
+                            child: CircularProgressIndicator(strokeWidth: 2)),
                       );
                     }
                     final item = reversed[i - 1];
@@ -200,7 +205,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   .copyWith(color: colors.secondaryText),
                             ),
                           ),
-                        FeedItemView(item: item, active: identical(item, active)),
+                        FeedItemView(
+                            item: item, active: identical(item, active)),
                       ],
                     );
                   },
@@ -222,7 +228,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ],
           ),
         ),
-        if (_c.handoff != null && _c.handoff!.isActive) _HandoffBar(handoff: _c.handoff!),
+        if (_c.handoff != null && _c.handoff!.isActive)
+          _HandoffBar(handoff: _c.handoff!),
         if (showStart)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
@@ -292,7 +299,8 @@ class _HandoffBar extends StatelessWidget {
     final l = d.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
     final now = DateTime.now();
-    final sameDay = l.year == now.year && l.month == now.month && l.day == now.day;
+    final sameDay =
+        l.year == now.year && l.month == now.month && l.day == now.day;
     final hm = '${two(l.hour)}:${two(l.minute)}';
     return sameDay ? hm : '${two(l.day)}.${two(l.month)} $hm';
   }
@@ -310,7 +318,9 @@ class _HandoffBar extends StatelessWidget {
       width: double.infinity,
       color: c.infoBanner,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Text(text, style: scope.config.theme.smallTextStyle.copyWith(color: c.bannerText)),
+      child: Text(text,
+          style:
+              scope.config.theme.smallTextStyle.copyWith(color: c.bannerText)),
     );
   }
 }
@@ -356,7 +366,10 @@ class _InputBar extends StatelessWidget {
               keyboardType: TextInputType.multiline,
               textCapitalization: TextCapitalization.sentences,
               style: t.textStyle.copyWith(color: c.assistantText),
-              buildCounter: (context, {required currentLength, required isFocused, maxLength}) =>
+              buildCounter: (context,
+                      {required currentLength,
+                      required isFocused,
+                      maxLength}) =>
                   null,
               decoration: InputDecoration(
                 hintText: texts.inputHint,
@@ -454,7 +467,8 @@ class _UpdateRequired extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.system_update_outlined, size: 40, color: c.secondaryText),
+            Icon(Icons.system_update_outlined,
+                size: 40, color: c.secondaryText),
             const SizedBox(height: 12),
             Text(texts.updateTitle,
                 textAlign: TextAlign.center,

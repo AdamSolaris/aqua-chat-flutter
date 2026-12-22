@@ -56,7 +56,8 @@ void main() {
       c.dispose();
     });
 
-    test('вход: open с merge_guest_id, при merged:true guest_id удалён', () async {
+    test('вход: open с merge_guest_id, при merged:true guest_id удалён',
+        () async {
       final h = Harness(
         tokenProvider: () async => jwt(),
         handler: (req) => jsonRes(openJson(merged: true)),
@@ -76,7 +77,8 @@ void main() {
       c.dispose();
     });
 
-    test('409 GUEST_MERGED_ELSEWHERE: guest_id удалён, open без merge_guest_id', () async {
+    test('409 GUEST_MERGED_ELSEWHERE: guest_id удалён, open без merge_guest_id',
+        () async {
       var n = 0;
       final h = Harness(
         tokenProvider: () async => jwt(),
@@ -136,7 +138,8 @@ void main() {
       c.dispose();
     });
 
-    test('503 «недоступен»: автоповтор приводит к рабочему состоянию', () async {
+    test('503 «недоступен»: автоповтор приводит к рабочему состоянию',
+        () async {
       var n = 0;
       final h = Harness(handler: (req) {
         n++;
@@ -164,7 +167,10 @@ void main() {
           final b = req.json;
           return jsonRes(<String, dynamic>{
             'item': feedItemJson('srv:1',
-                eventId: 11, role: 'client', text: b['text'] as String, cmid: b['client_message_id'] as String),
+                eventId: 11,
+                role: 'client',
+                text: b['text'] as String,
+                cmid: b['client_message_id'] as String),
             'event_id': 11,
           }, 202);
         }
@@ -178,14 +184,17 @@ void main() {
       await waitFor(() => h.where('POST', '/messages').length >= 2);
       await waitFor(() => c.store.items.every((e) => !e.isLocal));
       final posts = h.where('POST', '/messages').toList();
-      expect(posts[0].json['client_message_id'], posts[1].json['client_message_id']);
+      expect(posts[0].json['client_message_id'],
+          posts[1].json['client_message_id']);
       expect(c.store.items.single.id, 'srv:1');
       expect(c.store.items.single.sendState, SendState.sent);
-      expect(events.where((e) => e.name == 'message_sent').single.params, <String, String>{'kind': 'text'});
+      expect(events.where((e) => e.name == 'message_sent').single.params,
+          <String, String>{'kind': 'text'});
       c.dispose();
     });
 
-    test('три реплики без сети уходят по порядку после восстановления', () async {
+    test('три реплики без сети уходят по порядку после восстановления',
+        () async {
       var online = false;
       final sent = <String>[];
       final h = Harness(handler: (req) {
@@ -216,28 +225,41 @@ void main() {
       await waitFor(() => sent.length == 3);
       expect(sent, <String>['один', 'два', 'три']);
       await waitFor(() => c.store.items.every((e) => !e.isLocal));
-      expect(c.store.items.map((e) => e.message!.text), <String>['один', 'два', 'три']);
+      expect(c.store.items.map((e) => e.message!.text),
+          <String>['один', 'два', 'три']);
       c.dispose();
     });
 
-    test('карточка: reply_to.kind = card, кнопки гаснут, текст = payload', () async {
+    test('карточка: reply_to.kind = card, кнопки гаснут, текст = payload',
+        () async {
       final h = Harness(handler: (req) {
         if (req.path.endsWith('/open')) {
           return jsonRes(openJson(items: <Map<String, dynamic>>[
             feedItemJson('a:1',
                 text: 'По какому заказу?',
                 cards: <Map<String, dynamic>>[
-                  <String, dynamic>{'id': 'ORD-1', 'title': 'Заказ 1', 'payload': 'Заказ №1'},
+                  <String, dynamic>{
+                    'id': 'ORD-1',
+                    'title': 'Заказ 1',
+                    'payload': 'Заказ №1'
+                  },
                 ],
                 quickReplies: <Map<String, dynamic>>[
-                  <String, dynamic>{'id': 'o', 'label': 'Другой', 'payload': 'Другой'},
+                  <String, dynamic>{
+                    'id': 'o',
+                    'label': 'Другой',
+                    'payload': 'Другой'
+                  },
                 ]),
           ]));
         }
         final b = req.json;
         return jsonRes(<String, dynamic>{
           'item': feedItemJson('srv:9',
-              eventId: 12, role: 'client', text: 'Заказ №1', cmid: b['client_message_id'] as String),
+              eventId: 12,
+              role: 'client',
+              text: 'Заказ №1',
+              cmid: b['client_message_id'] as String),
         }, 202);
       });
       final events = <AquaChatEvent>[];
@@ -249,7 +271,11 @@ void main() {
       expect(c.store.activeInteractive, isNull);
       await waitFor(() => h.where('POST', '/messages').isNotEmpty);
       final body = h.where('POST', '/messages').single.json;
-      expect(body['reply_to'], <String, dynamic>{'kind': 'card', 'id': 'ORD-1', 'payload': 'Заказ №1'});
+      expect(body['reply_to'], <String, dynamic>{
+        'kind': 'card',
+        'id': 'ORD-1',
+        'payload': 'Заказ №1'
+      });
       expect(body['text'], '');
       await waitFor(() => events.any((e) => e.name == 'message_sent'));
       expect(events.last.params['kind'], 'card');
@@ -264,7 +290,8 @@ void main() {
       final h = Harness(
         tokenProvider: () async => token,
         handler: (req) {
-          if (req.path.endsWith('/open')) return jsonRes(openJson(lastEventId: 5));
+          if (req.path.endsWith('/open'))
+            return jsonRes(openJson(lastEventId: 5));
           if (req.path.endsWith('/events')) {
             hold.add(utf8.encode(
                 'id: 6\nevent: handoff.changed\ndata: {"handoff":{"status":"waiting","after_hours":true,"opens_at":"2026-12-22T08:00:00+03:00"}}\n\n'
@@ -278,13 +305,18 @@ void main() {
       final c = makeController(
         h,
         events: events,
-        channelFactory: (onEvent, onError) =>
-            RealtimeChannel(transport: h.transport, log: h.log, onEvent: onEvent, onError: onError),
+        channelFactory: (onEvent, onError) => RealtimeChannel(
+            transport: h.transport,
+            log: h.log,
+            onEvent: onEvent,
+            onError: onError),
       );
       await c.open();
       await waitFor(() => c.handoff != null && c.store.length == 1);
-      expect(events.map((e) => e.name), <String>['chat_opened', 'handed_to_specialist']);
-      expect(events.first.params, <String, String>{'source': 'button', 'mode': 'client'});
+      expect(events.map((e) => e.name),
+          <String>['chat_opened', 'handed_to_specialist']);
+      expect(events.first.params,
+          <String, String>{'source': 'button', 'mode': 'client'});
       expect(c.handoff!.afterHours, isTrue);
       expect(h.where('GET', '/events').single.headers['Last-Event-ID'], '5');
       for (final e in events) {
@@ -297,8 +329,10 @@ void main() {
 
     test('страж: токен, push-токен и тексты не попадают в debugLog', () async {
       final lines = <String>[];
-      final t1 = makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: 'one');
-      final t2 = makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: 'two');
+      final t1 =
+          makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: 'one');
+      final t2 =
+          makeJwt(DateTime.now().add(const Duration(hours: 1)), tag: 'two');
       var provided = 0;
       var expiredOnce = false;
       var failSend = true;
@@ -320,7 +354,9 @@ void main() {
             }
             return jsonRes(<String, dynamic>{
               'item': feedItemJson('srv:1',
-                  role: 'client', text: 'Личное сообщение', cmid: req.json['client_message_id'] as String),
+                  role: 'client',
+                  text: 'Личное сообщение',
+                  cmid: req.json['client_message_id'] as String),
             }, 202);
           }
           return jsonRes(<String, dynamic>{});
@@ -333,8 +369,15 @@ void main() {
       expect(provided, 2);
       expect(lines, isNotEmpty);
       final joined = lines.join('\n');
-      for (final secret in <String>[t1, t2, 'Личное сообщение', 'sekret-message', 'ck_test_key']) {
-        expect(joined.contains(secret), isFalse, reason: 'в журнале найдено секретное значение');
+      for (final secret in <String>[
+        t1,
+        t2,
+        'Личное сообщение',
+        'sekret-message',
+        'ck_test_key'
+      ]) {
+        expect(joined.contains(secret), isFalse,
+            reason: 'в журнале найдено секретное значение');
       }
       // Подпись токена тоже не должна встречаться.
       expect(joined.contains('sigone'), isFalse);
@@ -350,20 +393,24 @@ void main() {
         FeedItem.fromJson(feedItemJson('b', eventId: 2))!,
         FeedItem.fromJson(feedItemJson('a', eventId: 1))!,
       ]);
-      s.upsert(FeedItem.fromJson(feedItemJson('b', eventId: 2, text: 'новый'))!);
+      s.upsert(
+          FeedItem.fromJson(feedItemJson('b', eventId: 2, text: 'новый'))!);
       expect(s.items.map((e) => e.id), <String>['a', 'b']);
       expect(s.items.last.message!.text, 'новый');
     });
 
-    test('500 элементов постранично: каждый ровно один раз, порядок верный', () {
+    test('500 элементов постранично: каждый ровно один раз, порядок верный',
+        () {
       final s = FeedStore();
       for (var page = 9; page >= 0; page--) {
         final items = <FeedItem>[
           for (var i = 49; i >= 0; i--)
-            FeedItem.fromJson(feedItemJson('m:${page * 50 + i}', eventId: page * 50 + i))!,
+            FeedItem.fromJson(
+                feedItemJson('m:${page * 50 + i}', eventId: page * 50 + i))!,
         ];
         s.addAll(items);
-        if (page == 5) s.upsert(FeedItem.fromJson(feedItemJson('m:260', eventId: 260))!);
+        if (page == 5)
+          s.upsert(FeedItem.fromJson(feedItemJson('m:260', eventId: 260))!);
       }
       expect(s.length, 500);
       for (var i = 0; i < 500; i++) {

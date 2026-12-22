@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'api/chat_api.dart';
@@ -81,13 +81,15 @@ abstract final class AquaChat {
       _navigatorKey = navigatorKey;
       _links = LinkHandler(onLink: onLink, log: _log);
       if (onLink == null) {
-        _log.d('onLink is not set: deeplink buttons (e.g. "open order") are hidden');
+        _log.d(
+            'onLink is not set: deeplink buttons (e.g. "open order") are hidden');
       }
       if (serverUrl.scheme != 'https') {
         _log.d('serverUrl is not https: allowed only for local tests');
       }
       if (storage != null) _storage = storage;
-      final av = (appVersion == null || appVersion.isEmpty) ? 'unknown' : appVersion;
+      final av =
+          (appVersion == null || appVersion.isEmpty) ? 'unknown' : appVersion;
 
       final wasStarted = _started;
       var guest = _guest;
@@ -103,7 +105,8 @@ abstract final class AquaChat {
       if (prevTokens != null) {
         prevTokens.replaceProvider(tokenProvider);
       } else {
-        _tokens = TokenManager(provider: tokenProvider, clock: clock, log: _log);
+        _tokens =
+            TokenManager(provider: tokenProvider, clock: clock, log: _log);
       }
       final tokens = _tokens!;
 
@@ -180,7 +183,8 @@ abstract final class AquaChat {
   /// Открывает чат поверх приложения.
   static Future<void> open(BuildContext context, {String? orderId}) {
     _requireStarted();
-    return _openInternal(context, orderId: orderId, source: orderId != null ? 'order' : 'button');
+    return _openInternal(context,
+        orderId: orderId, source: orderId != null ? 'order' : 'button');
   }
 
   static Future<void> _openInternal(
@@ -205,7 +209,8 @@ abstract final class AquaChat {
     _routeOpen = true;
     try {
       await nav.push(MaterialPageRoute<void>(
-        builder: (_) => ChatScreenHost(orderId: orderId, source: source, showAppBar: true),
+        builder: (_) =>
+            ChatScreenHost(orderId: orderId, source: source, showAppBar: true),
       ));
     } finally {
       _routeOpen = false;
@@ -223,7 +228,8 @@ abstract final class AquaChat {
   }
 
   // Используется ChatScreenHost.
-  static ChatController _createController({String? orderId, required String source}) {
+  static ChatController _createController(
+      {String? orderId, required String source}) {
     _requireStarted();
     final c = ChatController(
       api: _api!,
@@ -322,7 +328,8 @@ abstract final class AquaChat {
   // ------------------------------------------------------------------- push
 
   /// Запоминает push-токен. Регистрации устройства на сервере в 0.1 нет.
-  static void setPushToken(String? token, {AquaPushTokenType type = AquaPushTokenType.fcm}) {
+  static void setPushToken(String? token,
+      {AquaPushTokenType type = AquaPushTokenType.fcm}) {
     try {
       _pushToken = (token == null || token.isEmpty) ? null : token;
       _pushTokenType = type;
@@ -415,7 +422,8 @@ abstract final class AquaChat {
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return true;
     final r = _resumedAt;
-    if (r != null && DateTime.now().difference(r) <= const Duration(seconds: 2)) {
+    if (r != null &&
+        DateTime.now().difference(r) <= const Duration(seconds: 2)) {
       return true;
     }
     // Холодный старт: первый кадр ещё не показан.
@@ -442,7 +450,9 @@ abstract final class AquaChat {
       _pendingOpenFromPush = false;
       return;
     }
-    final ctx = _navigatorKey?.currentContext ?? _lastContext ?? _findRootNavigatorContext();
+    final ctx = _navigatorKey?.currentContext ??
+        _lastContext ??
+        _findRootNavigatorContext();
     if (ctx == null) {
       _log.d('no Navigator for push tap: set navigatorKey in startUp');
       return;
@@ -549,7 +559,8 @@ class _ChatScreenHostState extends State<ChatScreenHost> {
   void initState() {
     super.initState();
     try {
-      final c = AquaChat._createController(orderId: widget.orderId, source: widget.source);
+      final c = AquaChat._createController(
+          orderId: widget.orderId, source: widget.source);
       _controller = c;
       AquaChat._active = c;
     } on StateError catch (e) {

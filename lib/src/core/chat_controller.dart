@@ -196,7 +196,8 @@ class ChatController extends ChangeNotifier {
     _channel?.stop();
     _openFailures++;
     final secs = reconnectBase.inMilliseconds * _pow2(_openFailures);
-    final delay = e.retryAfter ?? Duration(milliseconds: secs > 60000 ? 60000 : secs);
+    final delay =
+        e.retryAfter ?? Duration(milliseconds: secs > 60000 ? 60000 : secs);
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
       if (!_disposed) unawaited(open(silent: true));
@@ -482,7 +483,8 @@ class ChatController extends ChangeNotifier {
           }
           if (!o.reported) {
             o.reported = true;
-            emit(AquaChatEvent('message_sent', <String, String>{'kind': o.kind}));
+            emit(AquaChatEvent(
+                'message_sent', <String, String>{'kind': o.kind}));
           }
           _setTyping(false);
           _notify();

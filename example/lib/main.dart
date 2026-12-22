@@ -15,7 +15,10 @@ class ExampleApp extends StatelessWidget {
     return MaterialApp(
       title: 'aqua_chat: песочница',
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue),
-      darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue, brightness: Brightness.dark),
+      darkTheme: ThemeData(
+          useMaterial3: true,
+          colorSchemeSeed: Colors.blue,
+          brightness: Brightness.dark),
       home: const SandboxScreen(),
     );
   }
@@ -64,7 +67,8 @@ class _SandboxScreenState extends State<SandboxScreen> {
   }
 
   /// Профиль для tokenProvider: «Гость» или пока не вошли — null.
-  String? _currentProfile() => (_signedIn && _profile != 'guest') ? _profile : null;
+  String? _currentProfile() =>
+      (_signedIn && _profile != 'guest') ? _profile : null;
 
   Future<void> _startUp() async {
     final server = Uri.tryParse(_server.text.trim());
@@ -117,10 +121,13 @@ class _SandboxScreenState extends State<SandboxScreen> {
         children: <Widget>[
           TextField(
             controller: _server,
-            decoration: const InputDecoration(labelText: 'serverUrl', hintText: 'https://…'),
+            decoration: const InputDecoration(
+                labelText: 'serverUrl', hintText: 'https://…'),
             keyboardType: TextInputType.url,
           ),
-          TextField(controller: _channelKey, decoration: const InputDecoration(labelText: 'Ключ канала')),
+          TextField(
+              controller: _channelKey,
+              decoration: const InputDecoration(labelText: 'Ключ канала')),
           TextField(
             controller: _sandboxKey,
             decoration: const InputDecoration(labelText: 'Ключ песочницы'),
@@ -128,11 +135,13 @@ class _SandboxScreenState extends State<SandboxScreen> {
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
+            // ignore: deprecated_member_use — initialValue нет во Flutter < 3.35, пакет поддерживает от 3.19
             value: _profile,
             decoration: const InputDecoration(labelText: 'Профиль'),
             items: <DropdownMenuItem<String>>[
               for (final p in kProfiles)
-                DropdownMenuItem<String>(value: p, child: Text(p == 'guest' ? 'Гость' : p)),
+                DropdownMenuItem<String>(
+                    value: p, child: Text(p == 'guest' ? 'Гость' : p)),
             ],
             onChanged: (v) => setState(() => _profile = v ?? 'guest'),
           ),
@@ -149,7 +158,8 @@ class _SandboxScreenState extends State<SandboxScreen> {
               ),
               ElevatedButton(
                 onPressed: _started
-                    ? () => AquaChat.open(context, orderId: _orderId.text.trim())
+                    ? () =>
+                        AquaChat.open(context, orderId: _orderId.text.trim())
                     : null,
                 child: Text('Открыть из заказа ${_orderId.text.trim()}'),
               ),
@@ -159,20 +169,24 @@ class _SandboxScreenState extends State<SandboxScreen> {
               ),
               OutlinedButton(
                 onPressed: _started
-                    ? () async => _snack('isAvailable: ${await AquaChat.isAvailable()}')
+                    ? () async =>
+                        _snack('isAvailable: ${await AquaChat.isAvailable()}')
                     : null,
                 child: const Text('isAvailable'),
               ),
             ],
           ),
-          TextField(controller: _orderId, decoration: const InputDecoration(labelText: 'Номер заказа')),
+          TextField(
+              controller: _orderId,
+              decoration: const InputDecoration(labelText: 'Номер заказа')),
           const SizedBox(height: 12),
           ValueListenableBuilder<int>(
             valueListenable: AquaChat.unreadCount,
             builder: (_, n, __) => Text('Непрочитанных: $n'),
           ),
           const Divider(height: 32),
-          const Text('События аналитики', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('События аналитики',
+              style: TextStyle(fontWeight: FontWeight.bold)),
           for (final line in _log.take(20)) Text(line),
         ],
       ),

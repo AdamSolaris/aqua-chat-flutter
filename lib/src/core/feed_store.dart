@@ -56,7 +56,8 @@ class FeedStore {
   }
 
   void removeLocal(String clientMessageId) {
-    _items.removeWhere((e) => e.isLocal && e.clientMessageId == clientMessageId);
+    _items
+        .removeWhere((e) => e.isLocal && e.clientMessageId == clientMessageId);
   }
 
   FeedItem? byClientMessageId(String cmid) {

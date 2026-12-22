@@ -131,7 +131,8 @@ class Transport {
       log.d('network error on $method $path: ${e.runtimeType}');
       throw const AquaChatApiException('NETWORK', 0);
     }
-    if (res.statusCode >= 400) throw parseError(res.statusCode, res.bodyBytes, res.headers);
+    if (res.statusCode >= 400)
+      throw parseError(res.statusCode, res.bodyBytes, res.headers);
     return _decodeObject(res.bodyBytes);
   }
 

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:aqua_chat/src/api/sse_client.dart';
-import 'package:aqua_chat/src/api/transport.dart';
 import 'package:aqua_chat/src/core/basics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -39,7 +38,8 @@ void main() {
     test('CRLF и разрыв посреди многобайтового символа', () async {
       final all = utf8.encode('event: x\r\ndata: привет\r\n\r\n');
       final cut = 14; // внутри «привет»
-      final evs = await SseParser.parse(Stream<List<int>>.fromIterable(<List<int>>[
+      final evs =
+          await SseParser.parse(Stream<List<int>>.fromIterable(<List<int>>[
         all.sublist(0, cut),
         all.sublist(cut),
       ])).toList();
@@ -67,8 +67,10 @@ void main() {
         if (connection == 1) {
           return http.StreamedResponse(
             Stream<List<int>>.fromIterable(<List<int>>[
-              utf8.encode('id: 1\nevent: unread.changed\ndata: {"unread_count":1}\n\n'),
-              utf8.encode('id: 2\nevent: unread.changed\ndata: {"unread_count":2}\n\n'),
+              utf8.encode(
+                  'id: 1\nevent: unread.changed\ndata: {"unread_count":1}\n\n'),
+              utf8.encode(
+                  'id: 2\nevent: unread.changed\ndata: {"unread_count":2}\n\n'),
             ]),
             200,
           );
@@ -158,7 +160,8 @@ void main() {
       final poll = h.where('GET', '/events/poll').first;
       expect(poll.url.queryParameters['after'], '0');
       await waitFor(() => h.where('GET', '/events/poll').length >= 2);
-      expect(h.where('GET', '/events/poll').last.url.queryParameters['after'], '7');
+      expect(h.where('GET', '/events/poll').last.url.queryParameters['after'],
+          '7');
       ch.stop();
       expect(got, <int>[7]); // повторный опрос не дублирует событие
     });
@@ -167,7 +170,8 @@ void main() {
       final holds = <StreamController<List<int>>>[];
       final h = Harness(handler: (req) {
         if (req.path.endsWith('/events/poll')) {
-          return jsonRes(<String, dynamic>{'events': <dynamic>[], 'reset': false});
+          return jsonRes(
+              <String, dynamic>{'events': <dynamic>[], 'reset': false});
         }
         final c = StreamController<List<int>>();
         holds.add(c);
@@ -192,8 +196,8 @@ void main() {
       final h = Harness(handler: (req) {
         connections++;
         return http.StreamedResponse(
-          Stream<List<int>>.value(
-              utf8.encode('event: session.ended\ndata: {"reason":"token_expired"}\n\n')),
+          Stream<List<int>>.value(utf8.encode(
+              'event: session.ended\ndata: {"reason":"token_expired"}\n\n')),
           200,
         );
       });
@@ -214,7 +218,8 @@ void main() {
     test('заголовки: токен или гость, никогда оба', () async {
       final h = Harness(
         handler: (req) => jsonRes(<String, dynamic>{}),
-        tokenProvider: () async => makeJwt(DateTime.now().add(const Duration(hours: 1))),
+        tokenProvider: () async =>
+            makeJwt(DateTime.now().add(const Duration(hours: 1))),
       );
       h.guest.value = 'g_abc';
       await h.transport.send('GET', '/unread');
@@ -225,8 +230,10 @@ void main() {
       expect(r.headers['X-SDK-Version'], aquaChatSdkVersion);
       expect(r.headers['X-SDK-Platform'], 'android');
       expect(r.headers['X-App-Version'], '2.14.0+512');
-      expect(r.headers['X-Request-Id'], matches(RegExp(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')));
+      expect(
+          r.headers['X-Request-Id'],
+          matches(RegExp(
+              r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')));
 
       final g = Harness(handler: (req) => jsonRes(<String, dynamic>{}));
       g.guest.value = 'g_abc';
@@ -236,7 +243,9 @@ void main() {
     });
 
     test('ошибка 429 несёт retryAfter', () async {
-      final h = Harness(handler: (req) => errorRes('RATE_LIMITED', 429, {'retry-after': '7'}));
+      final h = Harness(
+          handler: (req) =>
+              errorRes('RATE_LIMITED', 429, {'retry-after': '7'}));
       try {
         await h.transport.send('GET', '/unread');
         fail('ожидалось исключение');

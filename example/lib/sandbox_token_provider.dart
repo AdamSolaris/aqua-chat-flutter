@@ -15,10 +15,15 @@ Future<String?> Function() sandboxTokenProvider({
     if (p == null) return null;
     final res = await http.post(
       serverUrl.replace(path: '/partner/v1/test-tokens'),
-      headers: {'X-Channel-Key': channelKey, 'X-Sandbox-Key': sandboxKey, 'Content-Type': 'application/json'},
+      headers: {
+        'X-Channel-Key': channelKey,
+        'X-Sandbox-Key': sandboxKey,
+        'Content-Type': 'application/json'
+      },
       body: jsonEncode({'profile': p, 'ttl_s': 900}),
     );
-    if (res.statusCode != 200) throw Exception('test-tokens: ${res.statusCode}');
+    if (res.statusCode != 200)
+      throw Exception('test-tokens: ${res.statusCode}');
     return (jsonDecode(res.body) as Map<String, dynamic>)['token'] as String;
   };
 }

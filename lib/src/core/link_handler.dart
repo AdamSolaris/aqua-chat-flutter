@@ -39,7 +39,8 @@ class LinkHandler {
       switch (link.type) {
         case 'phone':
           final number = link.target.replaceAll(RegExp(r'[\s\-()]'), '');
-          if (_phoneRe.hasMatch(number)) await _launcher(Uri(scheme: 'tel', path: number));
+          if (_phoneRe.hasMatch(number))
+            await _launcher(Uri(scheme: 'tel', path: number));
           break;
         case 'url':
           if (link.target.startsWith('https://') && isAllowedUrl(link.target)) {

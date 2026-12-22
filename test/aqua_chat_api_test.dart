@@ -33,7 +33,10 @@ void main() {
 
   group('handlePush', () {
     test('до startUp: без исключения, наши данные распознаются', () {
-      expect(AquaChat.handlePush(FakeRemoteMessage(<String, dynamic>{'aqua_chat': '1'})), isTrue);
+      expect(
+          AquaChat.handlePush(
+              FakeRemoteMessage(<String, dynamic>{'aqua_chat': '1'})),
+          isTrue);
       expect(AquaChat.handlePush(<String, dynamic>{'x': 1}), isFalse);
       expect(() => AquaChat.setPushToken('t'), returnsNormally);
     });
@@ -45,23 +48,37 @@ void main() {
         return http.Response('{"unread_count": 2}', 200,
             headers: <String, String>{'content-type': 'application/json'});
       }));
-      expect(AquaChat.handlePush(<String, dynamic>{'aqua_chat': '1', 'unread_count': '3'}), isTrue);
+      expect(
+          AquaChat.handlePush(
+              <String, dynamic>{'aqua_chat': '1', 'unread_count': '3'}),
+          isTrue);
       expect(AquaChat.unreadCount.value, 3);
       expect(AquaChat.handlePush(<Object?, Object?>{'aqua_chat': '1'}), isTrue);
-      expect(AquaChat.handlePush(FakeRemoteMessage(<String, dynamic>{'aqua_chat': '1'}, messageId: 'm1')), isTrue);
+      expect(
+          AquaChat.handlePush(FakeRemoteMessage(
+              <String, dynamic>{'aqua_chat': '1'},
+              messageId: 'm1')),
+          isTrue);
       expect(AquaChat.handlePush(<String, dynamic>{'other': '1'}), isFalse);
       expect(AquaChat.handlePush(<String, dynamic>{'aqua_chat': '0'}), isFalse);
       expect(AquaChat.handlePush(Object()), isFalse);
       expect(AquaChat.handlePush(42), isFalse);
-      expect(AquaChat.handlePush(FakeRemoteMessage(<String, dynamic>{'foo': 'bar'})), isFalse);
+      expect(
+          AquaChat.handlePush(
+              FakeRemoteMessage(<String, dynamic>{'foo': 'bar'})),
+          isFalse);
       // Счётчик обновляется через GET /unread.
-      await waitFor(() => calls.where((p) => p.endsWith('/unread')).length >= 2);
+      await waitFor(
+          () => calls.where((p) => p.endsWith('/unread')).length >= 2);
       expect(AquaChat.unreadCount.value, 2);
     });
 
-    test('handlePushTap открывает чат (откладывает до навигатора) и возвращает bool', () async {
+    test(
+        'handlePushTap открывает чат (откладывает до навигатора) и возвращает bool',
+        () async {
       await start(MockClient((r) async => http.Response('{}', 200)));
-      expect(AquaChat.handlePushTap(<String, dynamic>{'aqua_chat': '1'}), isTrue);
+      expect(
+          AquaChat.handlePushTap(<String, dynamic>{'aqua_chat': '1'}), isTrue);
       expect(AquaChat.debugPendingPushOpen, isTrue);
       expect(AquaChat.handlePushTap(<String, dynamic>{'no': '1'}), isFalse);
     });
@@ -101,13 +118,15 @@ void main() {
 
     test('ошибка сервера и сети — false', () async {
       await start(MockClient((r) async {
-        if (r.url.path.endsWith('/availability')) return http.Response('{}', 503);
+        if (r.url.path.endsWith('/availability'))
+          return http.Response('{}', 503);
         return http.Response('{}', 200);
       }));
       expect(await AquaChat.isAvailable(), isFalse);
       AquaChat.resetForTest();
       await start(MockClient((r) async {
-        if (r.url.path.endsWith('/availability')) throw http.ClientException('offline');
+        if (r.url.path.endsWith('/availability'))
+          throw http.ClientException('offline');
         return http.Response('{}', 200);
       }));
       expect(await AquaChat.isAvailable(), isFalse);

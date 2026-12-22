@@ -44,7 +44,9 @@ class ChatScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(ChatScope old) =>
-      controller != old.controller || config != old.config || colors != old.colors;
+      controller != old.controller ||
+      config != old.config ||
+      colors != old.colors;
 }
 
 const Set<String> _knownActionTypes = <String>{'deeplink', 'phone', 'url'};
@@ -123,7 +125,8 @@ class FeedItemView extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: Column(
-        crossAxisAlignment: item.isClient ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        crossAxisAlignment:
+            item.isClient ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: children,
       ),
     );
@@ -164,7 +167,9 @@ class MessageBubble extends StatelessWidget {
         fg = c.assistantText;
         break;
     }
-    final align = msg.role == SenderRole.client ? Alignment.centerRight : Alignment.centerLeft;
+    final align = msg.role == SenderRole.client
+        ? Alignment.centerRight
+        : Alignment.centerLeft;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.8;
 
     return Align(
@@ -172,13 +177,15 @@ class MessageBubble extends StatelessWidget {
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Column(
-          crossAxisAlignment:
-              msg.role == SenderRole.client ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          crossAxisAlignment: msg.role == SenderRole.client
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
           children: <Widget>[
             if (label != null)
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 2),
-                child: Text(label, style: t.smallTextStyle.copyWith(color: c.secondaryText)),
+                child: Text(label,
+                    style: t.smallTextStyle.copyWith(color: c.secondaryText)),
               ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -199,13 +206,15 @@ class MessageBubble extends StatelessWidget {
                     ),
                   if (item.attachments.isNotEmpty)
                     Padding(
-                      padding: EdgeInsets.only(top: msg.text.isNotEmpty ? 6 : 0),
+                      padding:
+                          EdgeInsets.only(top: msg.text.isNotEmpty ? 6 : 0),
                       child: AttachmentsView(attachments: item.attachments),
                     ),
                 ],
               ),
             ),
-            if (msg.role == SenderRole.client && item.isLocal) _SendStatus(item: item),
+            if (msg.role == SenderRole.client && item.isLocal)
+              _SendStatus(item: item),
           ],
         ),
       ),
@@ -242,7 +251,8 @@ class _SendStatus extends StatelessWidget {
     if (item.sendState == SendState.sending) {
       return Padding(
         padding: const EdgeInsets.only(top: 2, right: 4),
-        child: Text(texts.sending, style: style.copyWith(color: c.secondaryText)),
+        child:
+            Text(texts.sending, style: style.copyWith(color: c.secondaryText)),
       );
     }
     return const SizedBox.shrink();
@@ -334,7 +344,8 @@ class CardTile extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(card.subtitle!,
-                        style: t.smallTextStyle.copyWith(color: c.secondaryText)),
+                        style:
+                            t.smallTextStyle.copyWith(color: c.secondaryText)),
                   ),
               ],
             ),
@@ -373,7 +384,8 @@ class CardTile extends StatelessWidget {
 }
 
 class QuickReplyChip extends StatelessWidget {
-  const QuickReplyChip({super.key, required this.reply, this.kind = 'quick_reply'});
+  const QuickReplyChip(
+      {super.key, required this.reply, this.kind = 'quick_reply'});
   final QuickReply reply;
   final String kind;
 
@@ -444,23 +456,23 @@ class AttachmentsView extends StatelessWidget {
             onTap: () => _view(context, a),
             excludeSemantics: true,
             child: GestureDetector(
-                onTap: () => _view(context, a),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
-                    a.previewUrl ?? a.url,
+              onTap: () => _view(context, a),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network(
+                  a.previewUrl ?? a.url,
+                  width: 96,
+                  height: 96,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => SizedBox(
                     width: 96,
                     height: 96,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => SizedBox(
-                      width: 96,
-                      height: 96,
-                      child: Icon(Icons.broken_image_outlined,
-                          color: scope.colors.secondaryText),
-                    ),
+                    child: Icon(Icons.broken_image_outlined,
+                        color: scope.colors.secondaryText),
                   ),
                 ),
               ),
+            ),
           ),
       ],
     );
@@ -485,8 +497,9 @@ class AttachmentsView extends StatelessWidget {
           child: InteractiveViewer(
             child: Image.network(
               a.url,
-              errorBuilder: (_, __, ___) =>
-                  const Icon(Icons.broken_image_outlined, color: Colors.white54),
+              errorBuilder: (_, __, ___) => const Icon(
+                  Icons.broken_image_outlined,
+                  color: Colors.white54),
             ),
           ),
         ),

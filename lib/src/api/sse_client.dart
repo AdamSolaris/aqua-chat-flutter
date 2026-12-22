@@ -26,7 +26,8 @@ class _SseLineState {
     if (line.isEmpty) {
       SseEvent? out;
       if (data.isNotEmpty || event != null) {
-        out = SseEvent(id: id, event: event ?? 'message', data: data.join('\n'));
+        out =
+            SseEvent(id: id, event: event ?? 'message', data: data.join('\n'));
       }
       id = null;
       event = null;
@@ -69,7 +70,8 @@ class SseParser {
   static Stream<SseEvent> parse(Stream<List<int>> bytes) async* {
     final state = _SseLineState();
     var buffer = '';
-    await for (final chunk in const Utf8Decoder(allowMalformed: true).bind(bytes)) {
+    await for (final chunk
+        in const Utf8Decoder(allowMalformed: true).bind(bytes)) {
       buffer += chunk;
       var start = 0;
       var i = 0;
@@ -77,7 +79,8 @@ class SseParser {
         final c = buffer.codeUnitAt(i);
         if (c == 10 || c == 13) {
           if (c == 13 && i + 1 >= buffer.length) break; // ждём возможный \n
-          final next = (c == 13 && buffer.codeUnitAt(i + 1) == 10) ? i + 2 : i + 1;
+          final next =
+              (c == 13 && buffer.codeUnitAt(i + 1) == 10) ? i + 2 : i + 1;
           final ev = state.feed(buffer.substring(start, i));
           start = next;
           i = next;
@@ -164,7 +167,8 @@ class RealtimeChannel {
   bool _active(int gen) => gen == _gen;
 
   Duration _backoff(int attempt) {
-    final ms = min(backoffBase.inMilliseconds * pow(2, min(attempt, 10)).toInt(),
+    final ms = min(
+        backoffBase.inMilliseconds * pow(2, min(attempt, 10)).toInt(),
         backoffMax.inMilliseconds);
     final jitter = 0.8 + _random.nextDouble() * 0.4;
     return Duration(milliseconds: max(1, (ms * jitter).round()));
@@ -258,6 +262,7 @@ class RealtimeChannel {
     final done = Completer<_End>();
     var gotAny = false;
     Timer? watchdog;
+    // ignore: cancel_subscriptions — отменяется в whenComplete ниже
     StreamSubscription<SseEvent>? sub;
 
     void finish(_End e) {
@@ -345,7 +350,8 @@ class RealtimeChannel {
           }
         }
         if (r['reset'] == true) {
-          onEvent?.call(const RealtimeEvent(null, 'reset', <String, dynamic>{}));
+          onEvent
+              ?.call(const RealtimeEvent(null, 'reset', <String, dynamic>{}));
           return true;
         }
       } on AquaChatApiException catch (e) {
