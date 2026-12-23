@@ -9,6 +9,7 @@ import '../models.dart';
 import '../public_types.dart';
 import 'attachment_widgets.dart';
 import 'feed_widgets.dart';
+import 'texts.dart';
 import 'theme.dart';
 
 /// Экран чата. Приложение использует его через `AquaChat.open` или `AquaChatView`.
@@ -167,10 +168,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       resizeToAvoidBottomInset: true,
       backgroundColor: colors.background,
       appBar: AppBar(
-        backgroundColor: colors.background,
-        foregroundColor: colors.assistantText,
+        backgroundColor: colors.header ?? colors.background,
+        foregroundColor: colors.headerText ?? colors.assistantText,
+        surfaceTintColor: colors.header ?? colors.background,
         elevation: 0,
-        title: Text(cfg.texts.title),
+        scrolledUnderElevation: 0,
+        titleSpacing: 0,
+        title: _HeaderTitle(colors: colors, theme: cfg.theme, texts: cfg.texts),
         leading: IconButton(
           tooltip: cfg.texts.back,
           icon: Icon(cfg.theme.icons.back),
@@ -383,6 +387,60 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 }
 
+/// Заголовок шапки: круглый логотип (если задан), заголовок и подзаголовок.
+class _HeaderTitle extends StatelessWidget {
+  const _HeaderTitle(
+      {required this.colors, required this.theme, required this.texts});
+  final AquaChatColors colors;
+  final AquaChatTheme theme;
+  final AquaChatTexts texts;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = colors.headerText ?? colors.assistantText;
+    final sub = texts.subtitle;
+    final avatar = theme.headerAvatar;
+    return Semantics(
+      header: true,
+      child: Row(
+        children: <Widget>[
+          if (avatar != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: ExcludeSemantics(
+                child: CircleAvatar(
+                  radius: 20,
+                  backgroundColor: colors.background,
+                  backgroundImage: avatar,
+                ),
+              ),
+            ),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(texts.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textStyle.copyWith(
+                        color: fg, fontSize: 17, fontWeight: FontWeight.w500)),
+                if (sub != null && sub.isNotEmpty)
+                  Text(sub,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.smallTextStyle.copyWith(
+                          color:
+                              colors.headerSubtitle ?? colors.secondaryText)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Нижняя часть ленты: приветствие пустого чата и «Печатает…».
 class _Footer extends StatelessWidget {
   const _Footer({required this.controller, required this.empty});
@@ -398,11 +456,28 @@ class _Footer extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (empty && !controller.typing)
+        if (empty && !controller.typing && texts.emptyGreeting.isNotEmpty)
+          // Приветствие — пузырём ассистента у поля ввода, как первое
+          // сообщение чата; в ленту и на сервер оно не попадает.
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(texts.emptyGreeting,
-                style: t.textStyle.copyWith(color: c.secondaryText)),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: c.assistantBubble,
+                    borderRadius: BorderRadius.circular(t.bubbleRadius),
+                  ),
+                  child: Text(texts.emptyGreeting,
+                      style: t.textStyle.copyWith(color: c.assistantText)),
+                ),
+              ),
+            ),
           ),
         if (controller.typing)
           Padding(
@@ -555,7 +630,7 @@ class _InputBar extends StatelessWidget {
             ),
           if (chat.hasPending) PendingPhotosStrip(controller: chat),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+            padding: const EdgeInsets.fromLTRB(4, 6, 12, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
@@ -592,11 +667,31 @@ class _InputBar extends StatelessWidget {
                               horizontal: 14, vertical: 10),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(t.inputRadius),
-                            borderSide: BorderSide(color: c.divider),
+                            borderSide: BorderSide.none,
                           ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(t.inputRadius),
-                            borderSide: BorderSide(color: c.divider),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(t.inputRadius),
+                            borderSide: BorderSide.none,
+                          ),
+                          // Кнопка отправки — внутри поля, справа.
+                          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: controller,
+                            builder: (context, value, _) {
+                              final enabled = chat.hasPending
+                                  ? chat.pendingReady
+                                  : value.text.trim().isNotEmpty;
+                              return IconButton(
+                                tooltip: texts.send,
+                                icon: Icon(t.icons.send),
+                                color: c.accent,
+                                disabledColor: c.secondaryText,
+                                onPressed: enabled ? onSend : null,
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -626,20 +721,6 @@ class _InputBar extends StatelessWidget {
                       ),
                     ],
                   ),
-                ),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
-                  builder: (context, value, _) {
-                    final enabled = chat.hasPending
-                        ? chat.pendingReady
-                        : value.text.trim().isNotEmpty;
-                    return IconButton(
-                      tooltip: texts.send,
-                      icon: Icon(t.icons.send),
-                      color: c.accent,
-                      onPressed: enabled ? onSend : null,
-                    );
-                  },
                 ),
               ],
             ),

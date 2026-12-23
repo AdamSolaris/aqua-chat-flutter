@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:aqua_chat/aqua_chat.dart';
 import 'package:flutter/material.dart';
 
+import 'look.dart';
 import 'sandbox_token_provider.dart';
 
 void main() => runApp(const ExampleApp());
@@ -80,6 +81,8 @@ class _SandboxScreenState extends State<SandboxScreen> {
       channelKey: _channelKey.text.trim(),
       serverUrl: server,
       appVersion: '0.2.0+1',
+      theme: supportTheme, // вид «чат поддержки в один экран» (look.dart)
+      texts: supportTexts,
       debugLog: true,
       tokenProvider: sandboxTokenProvider(
         serverUrl: server,

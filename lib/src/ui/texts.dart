@@ -4,6 +4,7 @@ import '../core/photos.dart';
 class AquaChatTexts {
   const AquaChatTexts({
     this.title = 'Поддержка',
+    this.subtitle,
     this.inputHint = 'Напишите сообщение',
     this.typing = 'Печатает…',
     this.specialist = 'Специалист',
@@ -59,6 +60,9 @@ class AquaChatTexts {
   });
 
   final String title;
+
+  /// Строка под заголовком («Всегда на связи!»); `null` — только заголовок.
+  final String? subtitle;
   final String inputHint;
   final String typing;
   final String specialist;

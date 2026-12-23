@@ -22,6 +22,9 @@ class AquaChatColors {
     required this.warningBanner,
     required this.bannerText,
     required this.error,
+    this.header,
+    this.headerText,
+    this.headerSubtitle,
   });
 
   final Color background;
@@ -43,6 +46,15 @@ class AquaChatColors {
   final Color warningBanner;
   final Color bannerText;
   final Color error;
+
+  /// Фон шапки экрана; не задан — как фон ленты ([background]).
+  final Color? header;
+
+  /// Заголовок и кнопка «Назад» в шапке; не задан — [assistantText].
+  final Color? headerText;
+
+  /// Подзаголовок в шапке; не задан — [secondaryText].
+  final Color? headerSubtitle;
 
   static const AquaChatColors light = AquaChatColors(
     background: Color(0xFFF5F6F8),
@@ -120,6 +132,7 @@ class AquaChatTheme {
     this.buttonRadius = 20,
     this.inputRadius = 22,
     this.icons = const AquaChatIcons(),
+    this.headerAvatar,
   });
 
   final ThemeMode themeMode;
@@ -134,6 +147,10 @@ class AquaChatTheme {
   final double buttonRadius;
   final double inputRadius;
   final AquaChatIcons icons;
+
+  /// Круглая картинка слева от заголовка (логотип); `null` — без картинки.
+  /// Например `AssetImage('assets/logo.png')`.
+  final ImageProvider? headerAvatar;
 
   AquaChatColors colorsFor(Brightness systemBrightness) {
     switch (themeMode) {

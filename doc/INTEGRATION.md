@@ -1,6 +1,6 @@
 # Подключение чата `aqua_chat` к мобильному приложению
 
-Версия документа: для пакета `0.2.0-dev.1` (предварительная сборка).
+Версия документа: для пакета `0.2.0-dev.2` (предварительная сборка).
 Пакет ещё не собирался на устройствах: в первой сборке возможны правки,
 напишите нам о любой ошибке (раздел «Контакты»).
 
@@ -37,7 +37,7 @@ dependencies:
   aqua_chat:
     git:
       url: https://github.com/AdamSolaris/aqua-chat-flutter.git
-      ref: v0.2.0-dev.1
+      ref: v0.2.0-dev.2
 ```
 
 Затем `flutter pub get`.
@@ -377,6 +377,34 @@ AquaChat.startUp(
   texts: AquaChatTexts(
     title: 'Поддержка',
     supportContacts: '8 800 000-00-00, help@example.com', // на экране «недоступен»
+  ),
+);
+```
+
+**Простой чат поддержки в один экран.** Шапка с логотипом, заголовком и
+подзаголовком, приветствие пузырём у поля ввода, скрепка слева, кнопка
+отправки внутри поля. Готовый пример цветов и текстов — `example/lib/look.dart`:
+
+```dart
+AquaChat.startUp(
+  ...,
+  theme: AquaChatTheme(
+    dark: AquaChatColors(                        // все цвета — в look.dart
+      background: Color(0xFF1F1F1F),
+      header: Color(0xFF252C37),                 // фон шапки
+      headerText: Color(0xFFFFFFFF),
+      headerSubtitle: Color(0xFFB0B6BF),
+      assistantBubble: Color(0xFF333333),
+      inputBackground: Color(0xFF2C2C2C),
+      /* … */
+    ),
+    headerAvatar: AssetImage('assets/logo.png'), // круглый логотип в шапке
+  ),
+  texts: AquaChatTexts(
+    title: 'Чат с поддержкой',
+    subtitle: 'Всегда на связи!',
+    inputHint: 'Введите сообщение...',
+    emptyGreeting: 'Пишите, мы поможем!',        // пузырь в пустом чате
   ),
 );
 ```

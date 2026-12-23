@@ -73,6 +73,7 @@ Future<Screen> pumpScreen(
   AttachmentCache? cache,
   ChannelFactory Function(Harness h)? channels,
   tx.AquaChatTexts texts = const tx.AquaChatTexts(),
+  th.AquaChatTheme theme = const th.AquaChatTheme(),
   Widget Function(Widget child)? wrap,
 }) async {
   final h = Harness(handler: handler);
@@ -91,7 +92,7 @@ Future<Screen> pumpScreen(
   Widget screen = ChatScreen(
     controller: c,
     config: ChatConfig(
-      theme: const th.AquaChatTheme(),
+      theme: theme,
       texts: texts,
       links: LinkHandler(onLink: (_) => true, launcher: (_) async => true),
     ),
@@ -144,6 +145,97 @@ Future<void> elapse(WidgetTester tester, [int ms = 50]) =>
     tester.pump(Duration(milliseconds: ms));
 
 void main() {
+  group('вид «чат поддержки в один экран»', () {
+    // PNG 1 × 1: логотип шапки без файлов и сети.
+    final logo = MemoryImage(base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='));
+    const header = Color(0xFF252C37);
+    final look = th.AquaChatTheme(
+      themeMode: ThemeMode.dark,
+      dark: const th.AquaChatColors(
+        background: Color(0xFF1F1F1F),
+        header: header,
+        headerText: Color(0xFFFFFFFF),
+        headerSubtitle: Color(0xFFB0B6BF),
+        clientBubble: Color(0xFF2F9E44),
+        clientText: Color(0xFFFFFFFF),
+        assistantBubble: Color(0xFF333333),
+        assistantText: Color(0xFFF2F2F2),
+        specialistBubble: Color(0xFF333333),
+        specialistText: Color(0xFFF2F2F2),
+        accent: Color(0xFF3FB950),
+        onAccent: Color(0xFFFFFFFF),
+        secondaryText: Color(0xFF8E8E93),
+        divider: Color(0xFF2C2C2C),
+        inputBackground: Color(0xFF2C2C2C),
+        cardBackground: Color(0xFF2C2C2C),
+        cardBorder: Color(0xFF3A3A3A),
+        infoBanner: Color(0xFF2A2F36),
+        successBanner: Color(0xFF1E3A2A),
+        warningBanner: Color(0xFF4A3A14),
+        bannerText: Color(0xFFE6E8EB),
+        error: Color(0xFFEF9A9A),
+      ),
+      headerAvatar: logo,
+    );
+    const texts = tx.AquaChatTexts(
+      title: 'Чат с поддержкой',
+      subtitle: 'Всегда на связи!',
+      inputHint: 'Введите сообщение...',
+      emptyGreeting: 'Пишите, мы поможем!',
+    );
+
+    testWidgets('шапка: логотип, заголовок, подзаголовок и свой фон',
+        (tester) async {
+      await pumpScreen(tester,
+          handler: feedHandler(const []), theme: look, texts: texts);
+      expect(find.text('Чат с поддержкой'), findsOneWidget);
+      expect(find.text('Всегда на связи!'), findsOneWidget);
+      final avatar = tester.widget<CircleAvatar>(find.byType(CircleAvatar));
+      expect(avatar.backgroundImage, logo);
+      expect(
+          tester.widget<AppBar>(find.byType(AppBar)).backgroundColor, header);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('без логотипа и подзаголовка шапка — только заголовок',
+        (tester) async {
+      await pumpScreen(tester, handler: feedHandler(const []));
+      expect(find.text('Поддержка'), findsOneWidget);
+      expect(find.byType(CircleAvatar), findsNothing);
+    });
+
+    testWidgets('пустой чат: приветствие пузырём ассистента внизу',
+        (tester) async {
+      await pumpScreen(tester,
+          handler: feedHandler(const []), theme: look, texts: texts);
+      final greeting = find.text('Пишите, мы поможем!');
+      expect(greeting, findsOneWidget);
+      final bubble = tester.widget<Container>(
+          find.ancestor(of: greeting, matching: find.byType(Container)).first);
+      expect(
+          (bubble.decoration! as BoxDecoration).color, const Color(0xFF333333));
+      // У поля ввода, а не под шапкой.
+      expect(tester.getCenter(greeting).dy,
+          greaterThan(tester.getCenter(find.byType(AppBar)).dy + 200));
+    });
+
+    testWidgets('кнопка отправки — внутри поля и включается текстом',
+        (tester) async {
+      await pumpScreen(tester,
+          handler: feedHandler(const []), theme: look, texts: texts);
+      final send = find.descendant(
+          of: find.byType(TextField), matching: find.byTooltip('Отправить'));
+      expect(send, findsOneWidget);
+      IconButton button() => tester.widget<IconButton>(find.ancestor(
+          of: find.byIcon(Icons.send), matching: find.byType(IconButton)));
+      expect(button().onPressed, isNull);
+      await tester.enterText(find.byType(TextField), 'Привет');
+      await tester.pump();
+      expect(button().onPressed, isNotNull);
+    });
+  });
+
   group('клавиатура и безопасные зоны', () {
     testWidgets('маршрут с AppBar: поле ввода над клавиатурой', (tester) async {
       phone(tester, keyboard: 280);
