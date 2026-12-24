@@ -100,11 +100,7 @@ class ChatApi {
     void Function(int sent, int total)? onProgress,
     UploadCancelToken? cancel,
   }) async {
-    final ext = mime == 'image/png'
-        ? 'png'
-        : mime == 'image/heic'
-            ? 'heic'
-            : 'jpg';
+    final ext = mime == 'image/png' ? 'png' : 'jpg';
     final r = await transport.upload(
       '/attachments',
       bytes: bytes,

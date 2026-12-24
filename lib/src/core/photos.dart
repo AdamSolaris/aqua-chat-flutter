@@ -80,7 +80,7 @@ enum AttachIssue {
 }
 
 /// Тип по первым байтам файла, как проверяет сервер: JPEG `FFD8FF`,
-/// PNG `89504E47`, HEIC — `ftyp` с брендом heic, heix, mif1 или msf1.
+/// PNG `89504E47`. HEIC сервер не принимает (устройство отдаёт JPEG).
 /// `null` — не распознан.
 String? sniffImageType(List<int> h) {
   bool at(int i, List<int> sig) {
@@ -93,15 +93,6 @@ String? sniffImageType(List<int> h) {
 
   if (at(0, const <int>[0xFF, 0xD8, 0xFF])) return 'image/jpeg';
   if (at(0, const <int>[0x89, 0x50, 0x4E, 0x47])) return 'image/png';
-  if (at(4, const <int>[0x66, 0x74, 0x79, 0x70]) && h.length >= 12) {
-    final brand = String.fromCharCodes(h.sublist(8, 12));
-    if (brand == 'heic' ||
-        brand == 'heix' ||
-        brand == 'mif1' ||
-        brand == 'msf1') {
-      return 'image/heic';
-    }
-  }
   return null;
 }
 

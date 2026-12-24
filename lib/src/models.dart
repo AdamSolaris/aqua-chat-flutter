@@ -357,7 +357,7 @@ class ChatLimits {
   const ChatLimits({
     this.textMaxLength = 4000,
     this.attachmentsMaxCount = 5,
-    this.attachmentMaxBytes = 10485760,
+    this.attachmentMaxBytes = 3145728,
     this.attachmentTypes = defaultAttachmentTypes,
     this.guestAttachmentsMaxCount,
   });
@@ -365,7 +365,6 @@ class ChatLimits {
   static const List<String> defaultAttachmentTypes = <String>[
     'image/jpeg',
     'image/png',
-    'image/heic',
   ];
 
   final int textMaxLength;
@@ -382,7 +381,7 @@ class ChatLimits {
     return ChatLimits(
       textMaxLength: _i(m['text_max_length']) ?? 4000,
       attachmentsMaxCount: _i(m['attachments_max_count']) ?? 5,
-      attachmentMaxBytes: _i(m['attachment_max_bytes']) ?? 10485760,
+      attachmentMaxBytes: _i(m['attachment_max_bytes']) ?? 3145728,
       attachmentTypes: _types(m['attachment_types']),
       guestAttachmentsMaxCount: _i(m['guest_attachments_max_count']),
     );

@@ -1,6 +1,6 @@
 name: aqua_chat
 description: Чат с ассистентом Aqua Delivery для мобильных приложений (Flutter, iOS и Android).
-version: 0.2.0-dev.2
+version: 0.2.0-dev.3
 publish_to: none
 
 environment:

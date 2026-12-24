@@ -38,7 +38,7 @@ class AquaChatTexts {
     this.attachUploading = 'Загрузка фото',
     this.attachViewerPage = 'Фото {n} из {total}',
     this.attachTooLarge = 'Фото больше {mb} МБ. Выберите файл поменьше.',
-    this.attachBadType = 'Подходят только фото JPEG, PNG и HEIC.',
+    this.attachBadType = 'Подходят только фото JPEG и PNG.',
     this.attachInvalid = 'Не удалось обработать файл: он повреждён или не '
         'является фото.',
     this.attachEmpty = 'Файл пустой. Выберите другое фото.',

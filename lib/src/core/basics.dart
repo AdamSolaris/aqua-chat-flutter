@@ -3,7 +3,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 /// Версия пакета, уходит в `X-SDK-Version`.
-const String aquaChatSdkVersion = '0.2.0-dev.2';
+const String aquaChatSdkVersion = '0.2.0-dev.3';
 
 /// Часы. В тестах подменяются на фейковые.
 abstract class Clock {

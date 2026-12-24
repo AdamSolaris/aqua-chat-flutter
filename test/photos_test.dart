@@ -88,12 +88,8 @@ class Server {
             <String, dynamic>{
               'text_max_length': 4000,
               'attachments_max_count': 5,
-              'attachment_max_bytes': 10485760,
-              'attachment_types': <String>[
-                'image/jpeg',
-                'image/png',
-                'image/heic'
-              ],
+              'attachment_max_bytes': 3145728,
+              'attachment_types': <String>['image/jpeg', 'image/png'],
             };
 
   final String mode;
@@ -161,12 +157,19 @@ void main() {
     Future<PhotoCheck> check(Uint8List b, [ChatLimits l = limits]) =>
         checkPhoto(PickedPhoto.memory('x', b), l);
 
-    test('JPEG, PNG и HEIC (все четыре бренда) проходят', () async {
+    test('JPEG и PNG проходят, HEIC любого бренда нет (сервер его не принимает)',
+        () async {
       expect((await check(jpeg())).mime, 'image/jpeg');
       expect((await check(png())).mime, 'image/png');
       for (final b in <String>['heic', 'heix', 'mif1', 'msf1']) {
-        expect((await check(heic(b))).mime, 'image/heic', reason: b);
+        expect((await check(heic(b))).issue, AttachIssue.badType, reason: b);
       }
+    });
+
+    test('предел размера по умолчанию 3 МБ', () {
+      expect(const ChatLimits().attachmentMaxBytes, 3 * 1024 * 1024);
+      expect(ChatLimits.fromJson(null).attachmentTypes,
+          <String>['image/jpeg', 'image/png']);
     });
 
     test('другие типы и чужой бренд ftyp отклоняются, расширение не важно',
@@ -183,14 +186,14 @@ void main() {
     test('размер: ровно предел проходит, больше — нет, пустой — нет', () async {
       final edge = PickedPhoto(
         name: 'a',
-        length: 10485760,
+        length: 3145728,
         header: () async => jpeg(),
         readAll: () async => jpeg(),
       );
       expect((await checkPhoto(edge, limits)).ok, isTrue);
       final big = PickedPhoto(
         name: 'a',
-        length: 10485761,
+        length: 3145729,
         header: () async => jpeg(),
         readAll: () async => jpeg(),
       );
@@ -223,7 +226,7 @@ void main() {
       expect(l.attachmentTypes, <String>['image/jpeg']);
       expect(l.guestAttachmentsMaxCount, 1);
       final d = ChatLimits.fromJson(null);
-      expect(d.attachmentMaxBytes, 10485760);
+      expect(d.attachmentMaxBytes, 3145728);
       expect(d.guestAttachmentsMaxCount, isNull);
     });
   });
@@ -342,7 +345,7 @@ void main() {
       p.next = <PickedPhoto>[
         PickedPhoto.memory('a.jpg', jpeg()),
         PickedPhoto.memory('b.png', png()),
-        PickedPhoto.memory('c.heic', heic('heic')),
+        PickedPhoto.memory('c.jpg', jpeg()),
       ];
       await c.pickPhotos(PhotoSourceKind.gallery);
       expect(p.calls.single.$2, 5);
@@ -774,7 +777,7 @@ void main() {
       await tester.tap(find.text('Камера'));
       await settle(tester);
       expect(
-          find.text('Подходят только фото JPEG, PNG и HEIC.'), findsOneWidget);
+          find.text('Подходят только фото JPEG и PNG.'), findsOneWidget);
       expect(find.byType(PendingPhotosStrip), findsNothing);
       expect(h.where('POST', '/attachments'), isEmpty);
       await endTest(tester, c);

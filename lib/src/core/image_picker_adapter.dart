@@ -9,14 +9,15 @@ import 'photos.dart';
 class ImagePickerPhotoPicker implements PhotoPicker {
   ImagePickerPhotoPicker({
     ImagePicker? picker,
-    this.maxDimension = 2560,
+    this.maxDimension = 2048,
     this.quality = 85,
   }) : _picker = picker ?? ImagePicker();
 
   final ImagePicker _picker;
 
-  /// Длинная сторона после сжатия, пикселей. Снимок с современного телефона
-  /// иначе легко не укладывается в 10 МБ.
+  /// Длинная сторона после сжатия, пикселей. Сервер принимает файл до 3 МБ и
+  /// сам фото не уменьшает и не перекодирует: уменьшает и переводит HEIC в JPEG
+  /// устройство (`image_picker` отдаёт JPEG, когда задан размер или качество).
   final double maxDimension;
   final int quality;
 
